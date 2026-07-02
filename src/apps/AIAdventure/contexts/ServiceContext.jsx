@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, useEffect } from 'react'
 import GameStorageService from '../services/GameStorageService.js'
 import StorageService from '../services/StorageService.js'
-import AIService from '../services/AIService.js'
+import AIService from '../services/aiService.js'
 import APIConfigService from '../services/APIConfigService.js'
 
 const ServiceContext = createContext(null)
