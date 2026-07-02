@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react'
 import styled, { useTheme } from 'styled-components'
 import { getItemIcon } from '@/utils'
 import {
@@ -24,8 +24,11 @@ import { useContextMenu } from '@/hooks'
 import SelectionBox from './SelectionBox'
 import Screensaver from '../../effects/Screensaver/Screensaver'
 import { useIdleTimer } from '@/hooks'
-import UFOAbduction3D from '../../effects/EasterEggs/UFOAbduction/UFOAbduction3D'
 import { DesktopIcons, DesktopContextMenu } from './components'
+
+// Lazy-loaded so the heavy Three.js bundle only downloads when the
+// abduction easter egg is actually triggered.
+const UFOAbduction3D = lazy(() => import('../../effects/EasterEggs/UFOAbduction/UFOAbduction3D'))
 import { useDesktopSelection, useDesktopDragHandlers, useViewportConstraints } from './hooks'
 
 const DesktopContainer = styled.div`
@@ -337,7 +340,12 @@ function Desktop() {
     </DndContext>
 
     {/* UFO Abduction Easter Egg - Rendered outside DndContext like Screensaver */}
-    <UFOAbduction3D {...ufoProps} />
+    {/* Gated on isActive so the Three.js chunk only loads when triggered */}
+    {ufoProps.isActive && (
+      <Suspense fallback={null}>
+        <UFOAbduction3D {...ufoProps} />
+      </Suspense>
+    )}
   </>
   )
 }

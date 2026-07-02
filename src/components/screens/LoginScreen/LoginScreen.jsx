@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, lazy, Suspense } from 'react'
 import styled from 'styled-components'
 import { Button } from '../../shared/ui'
 import { Input } from '@react95/core'
@@ -9,8 +9,11 @@ import {
   Windows95Panel,
   Windows95TitleBar
 } from '../../../styles/windows95Components'
-import FallingMonitors3D from './FallingMonitors3D'
 import CRTLogo from './CRTLogo'
+
+// Lazy-loaded so the heavy Three.js bundle streams in behind the login
+// UI instead of blocking the initial render.
+const FallingMonitors3D = lazy(() => import('./FallingMonitors3D'))
 
 const LoginContainer = styled.div`
   height: 100vh;
@@ -292,7 +295,9 @@ function LoginScreen() {
 
   return (
     <LoginContainer>
-      <FallingMonitors3D />
+      <Suspense fallback={null}>
+        <FallingMonitors3D />
+      </Suspense>
       <LoginDialog>
         <Windows95Panel $shadow>
           <Windows95TitleBar style={{ justifyContent: 'center' }}>

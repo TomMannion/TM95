@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, lazy, Suspense } from 'react'
 import styled from 'styled-components'
 import Desktop from './components/core/Desktop/Desktop'
 import Taskbar from './components/core/Taskbar/Taskbar'
@@ -6,7 +6,10 @@ import LoginScreen from './components/screens/LoginScreen/LoginScreen'
 import ToastNotifications from './components/system/ToastNotifications/ToastNotifications'
 import InfoDialog from './components/dialogs/InfoDialog/InfoDialog'
 import VirtualKeyboardManager from './components/system/VirtualKeyboardManager/VirtualKeyboardManager'
-import FabricShutdown from './components/effects/EasterEggs/FabricShutdown'
+
+// Lazy-loaded so the heavy Three.js bundle only downloads when the
+// shutdown animation actually plays.
+const FabricShutdown = lazy(() => import('./components/effects/EasterEggs/FabricShutdown'))
 import { useUserStore } from '@/stores'
 import { initializeAppRegistry } from './apps/AppRegistry'
 
@@ -92,12 +95,14 @@ function App() {
       {/* Shutdown animation - rendered at App level so it persists during logout */}
       {/* Use a stable key to prevent unmount/remount during logout */}
       {shutdownAnimation.show && shutdownAnimation.screenshot && (
-        <FabricShutdown
-          key="shutdown-fabric-animation"
-          screenshot={shutdownAnimation.screenshot}
-          onReady={handleAnimationReady}
-          onComplete={handleAnimationComplete}
-        />
+        <Suspense fallback={null}>
+          <FabricShutdown
+            key="shutdown-fabric-animation"
+            screenshot={shutdownAnimation.screenshot}
+            onReady={handleAnimationReady}
+            onComplete={handleAnimationComplete}
+          />
+        </Suspense>
       )}
     </AppContainer>
   )
