@@ -8,6 +8,7 @@ import {
   LinkedIn95Icon,
   GitHub95Icon,
   Pinball95Icon,
+  CantoneseWorkbook95Icon,
 } from "../../components/shared/icons";
 import {
   Checkmark,
@@ -97,6 +98,7 @@ export const APP_ICONS = {
 export const SPECIFIC_FILE_ICONS = {
   "LinkedIn.url": LinkedIn95Icon, // Custom Windows 95 styled LinkedIn icon
   "GitHub.url": GitHub95Icon, // Custom Windows 95 styled GitHub icon
+  "Cantonese Workbook.url": CantoneseWorkbook95Icon, // Copper 粵 globe for cantoneseworkbook.com
   "Email.url": Mail, // Windows 95 mail icon
   "Alien.png": "👽", // Alien emoji for UFO easter egg trigger
 };

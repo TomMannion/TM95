@@ -209,9 +209,10 @@ class UserDataManager {
         'file-Resume.doc': { x: rightColumnX, y: 20 },
         'file-LinkedIn.url': { x: rightColumnX, y: 120 },
         'file-GitHub.url': { x: rightColumnX, y: 220 },
-        'file-Email.url': { x: rightColumnX, y: 320 },
+        'file-Cantonese Workbook.url': { x: rightColumnX, y: 320 },
+        'file-Email.url': { x: rightColumnX, y: 420 },
         'file-Alien.png': { x: mobileCenterX, y: mobileCenterY },
-        'file-Welcome.txt': { x: rightColumnX, y: 420 }
+        'file-Welcome.txt': { x: rightColumnX, y: 520 }
       }
     } else {
       // Desktop: Center grid layout
@@ -227,6 +228,7 @@ class UserDataManager {
         'file-LinkedIn.url': { x: centerX + 130, y: centerY },
         'file-GitHub.url': { x: centerX, y: centerY + 100 },
         'file-Email.url': { x: centerX + 130, y: centerY + 100 },
+        'file-Cantonese Workbook.url': { x: centerX, y: centerY + 200 },
         'file-Alien.png': { x: alienCenterX, y: alienCenterY },
         'file-Welcome.txt': { x: 120, y: centerY + 200 }
       }
@@ -336,10 +338,19 @@ class UserDataManager {
                   created: now,
                   modified: now
                 },
+                'Cantonese Workbook.url': {
+                  type: 'file',
+                  name: 'Cantonese Workbook',
+                  content: 'https://cantoneseworkbook.com/',
+                  size: 30,
+                  extension: '.url',
+                  created: now,
+                  modified: now
+                },
                 'Email.url': {
                   type: 'file',
                   name: 'Email',
-                  content: 'mailto:tmannion89@gmail.com',
+                  content: 'mailto:t.mannion89@gmail.com',
                   size: 28,
                   extension: '.url',
                   created: now,
