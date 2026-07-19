@@ -16,5 +16,6 @@ export const VAPORWAVE = {
   FABRIC_BACKING: '#4a2c6b'
 }
 
-// Screen-glow candidates for CRT monitor phosphor tints
-export const SCREEN_GLOW_COLORS = [VAPORWAVE.CYAN, VAPORWAVE.MAGENTA, VAPORWAVE.PURPLE]
+// Screen-glow candidates for CRT monitor phosphor tints - authentic CRT
+// phosphors: P1 green, P3 amber, and the blue-white of a lit mono tube
+export const SCREEN_GLOW_COLORS = ['#3aff6b', '#ffb03a', '#cfe4ff']

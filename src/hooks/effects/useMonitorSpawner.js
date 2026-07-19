@@ -50,8 +50,10 @@ export function useMonitorSpawner(
   useEffect(() => {
     if (!isReady || !dimensions || isSpawning) return
 
+    // The initial batch is flagged so it can spawn staggered through the
+    // fall zone instead of dropping in formation from the same height
     const initialMonitors = Array.from({ length: initialCount }, (_, i) =>
-      generateMonitor(i, dimensions)
+      generateMonitor(i, dimensions, true)
     )
     setMonitors(initialMonitors)
     nextIdRef.current = initialCount

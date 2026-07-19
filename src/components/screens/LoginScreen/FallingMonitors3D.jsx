@@ -4,6 +4,12 @@
  * Creates a dramatic background effect of falling CRT monitors with realistic
  * physics simulation using Rapier physics engine.
  *
+ * Rendering is instanced: the GLB's 4 primitives draw as 4 InstancedMeshes
+ * sharing 4 materials, regardless of monitor count. Physics bodies are one
+ * RigidBody + cuboid collider per monitor; a single frame loop composes each
+ * body's transform into the instance matrices and drives the per-instance
+ * despawn glitch / phosphor glow attributes.
+ *
  * Attribution:
  * CRT Monitor 3D Model by Jarlan Perez
  * Licensed under CC-BY 3.0 (https://creativecommons.org/licenses/by/3.0/)
@@ -15,15 +21,16 @@
 
 // @refresh reset
 
-import { Canvas, useThree } from '@react-three/fiber'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { useGLTF } from '@react-three/drei'
-import { Physics, RigidBody } from '@react-three/rapier'
-import { useMemo, useState, useEffect, useRef } from 'react'
+import { Physics, RigidBody, CuboidCollider } from '@react-three/rapier'
+import { useMemo, useState, useEffect, useRef, useCallback, Suspense } from 'react'
 import styled from 'styled-components'
+import * as THREE from 'three'
 import { useDragInteraction } from '@/hooks'
-import { useDespawnAnimation } from '@/hooks'
 import { useMonitorSpawner } from '@/hooks'
-import { cloneAndPrepareCRTScene } from './utils/crtMaterialUtils'
+import { prepareInstancedCRTAssets } from './utils/crtMaterialUtils'
+import { SCREEN_GLOW_COLORS } from '@/styles/vaporwavePalette'
 import {
   MAX_MONITORS,
   SPAWN_INTERVAL,
@@ -32,6 +39,31 @@ import {
   CAMERA,
   LIGHTING
 } from './config/fallingMonitorsConfig'
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+// Instance pool: the live cap plus headroom for despawn animations in flight
+const INSTANCE_CAPACITY = MAX_MONITORS + 16
+
+const DESPAWN_DURATION = 1.4 // seconds, matches the spawner's removal timer
+const SCREEN_GLOW_INTENSITY = 1.3 // self-lit tube; no bloom pass (halos fight the flat bg)
+const TUMBLE_SPEED = 2 // rad/s max initial spin per axis
+const DRIFT_SPEED = 1.2 // units/s max initial sideways drift
+
+// Fog blends distant monitors into the flat Win95 teal background
+const FOG_COLOR = '#008080'
+
+// Phosphor tints, converted once to linear-space colors for emissive use
+const GLOW_COLORS = SCREEN_GLOW_COLORS.map((hex) => new THREE.Color(hex))
+
+// Scratch objects reused by the instancing frame loop (no per-frame GC)
+const _position = new THREE.Vector3()
+const _quaternion = new THREE.Quaternion()
+const _scale = new THREE.Vector3()
+const _matrix = new THREE.Matrix4()
+const _zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0)
 
 // ============================================================================
 // Styled Components
@@ -53,71 +85,235 @@ const CanvasContainer = styled.div`
 `
 
 // ============================================================================
-// Component: CRTMonitor
+// Component: MonitorBody
 // ============================================================================
 
 /**
- * Individual CRT monitor with physics body
- * Uses a cuboid collider — a CRT is essentially a box, and cuboid-cuboid
- * contacts are Rapier's cheapest narrow-phase path
+ * Physics body for one monitor - no visual children; rendering happens via
+ * the shared InstancedMeshes in MonitorField
  *
  * @param {Object} props
- * @param {number[]} props.position - [x, y, z] position in 3D space
- * @param {number[]} props.rotation - [x, y, z] rotation in radians
- * @param {number} props.scale - Uniform scale factor
- * @param {boolean} props.isDespawning - Whether this monitor is being removed
+ * @param {Object} props.monitor - Monitor config from the spawner
+ * @param {THREE.Box3} props.bounds - Unscaled GLB bounding box
+ * @param {Function} props.register - Called with (id, bodyApi) on mount
+ * @param {Function} props.unregister - Called with (id) on unmount
  */
-function CRTMonitor({ position, rotation, scale, isDespawning }) {
-  const { scene } = useGLTF('/CRT_Monitor.glb')
-  const rigidBodyRef = useRef()
+function MonitorBody({ monitor, bounds, register, unregister }) {
+  const bodyRef = useRef()
 
-  // Clone scene to create independent instance for this monitor with vaporwave shader
-  const clonedScene = useMemo(() => cloneAndPrepareCRTScene(scene), [scene])
-
-  // Drag interaction hook
-  const { handlePointerDown } = useDragInteraction(rigidBodyRef)
-
-  // Despawn animation hook
-  useDespawnAnimation(isDespawning, clonedScene)
-
-  // Cleanup: dispose the cloned materials on unmount.
-  // Geometry is NOT disposed — scene.clone() shares geometry with the useGLTF
-  // cache, so disposing it here would delete GPU buffers still in use by
-  // every other monitor.
   useEffect(() => {
-    return () => {
-      if (clonedScene) {
-        clonedScene.traverse((child) => {
-          if (child.material) {
-            if (Array.isArray(child.material)) {
-              child.material.forEach(material => {
-                if (material.dispose) material.dispose()
-              })
-            } else {
-              if (child.material.dispose) child.material.dispose()
-            }
-          }
-        })
-      }
+    register(monitor.id, bodyRef.current)
+    return () => unregister(monitor.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monitor.id])
+
+  // Cuboid half-extents and center from the GLB bounds, scaled per monitor
+  const { args, center } = useMemo(() => {
+    const s = monitor.scale
+    return {
+      args: [
+        ((bounds.max.x - bounds.min.x) / 2) * s,
+        ((bounds.max.y - bounds.min.y) / 2) * s,
+        ((bounds.max.z - bounds.min.z) / 2) * s
+      ],
+      center: [
+        ((bounds.max.x + bounds.min.x) / 2) * s,
+        ((bounds.max.y + bounds.min.y) / 2) * s,
+        ((bounds.max.z + bounds.min.z) / 2) * s
+      ]
     }
-  }, [clonedScene])
+  }, [bounds, monitor.scale])
 
   return (
     <RigidBody
-      ref={rigidBodyRef}
-      position={position}
-      rotation={rotation}
+      ref={bodyRef}
+      position={monitor.position}
+      rotation={monitor.rotation}
+      linearVelocity={monitor.linearVelocity}
+      angularVelocity={monitor.angularVelocity}
       restitution={PHYSICS.RESTITUTION}
       friction={PHYSICS.FRICTION}
       mass={PHYSICS.MASS}
-      colliders="cuboid"
+      colliders={false}
     >
-      <primitive
-        object={clonedScene}
-        scale={scale}
-        onPointerDown={handlePointerDown}
-      />
+      <CuboidCollider args={args} position={center} />
     </RigidBody>
+  )
+}
+
+// ============================================================================
+// Component: MonitorField
+// ============================================================================
+
+/**
+ * Renders every monitor through 4 InstancedMeshes (one per GLB primitive)
+ * and drives instance matrices + despawn/glow attributes from physics
+ *
+ * @param {Object} props
+ * @param {Array} props.monitors - Monitor configs from the spawner
+ */
+function MonitorField({ monitors }) {
+  const { scene } = useGLTF('/CRT_Monitor.glb')
+  const meshRefs = useRef([])
+  const bodyMapRef = useRef(new Map())
+  const despawnStartRef = useRef(new Map())
+  const monitorsRef = useRef(monitors)
+
+  useEffect(() => {
+    monitorsRef.current = monitors
+  }, [monitors])
+
+  // Shared time uniform + per-instance attribute buffers
+  const timeUniform = useMemo(() => ({ value: 0 }), [])
+  const instanceAttributes = useMemo(() => {
+    const glitch = new THREE.InstancedBufferAttribute(new Float32Array(INSTANCE_CAPACITY), 1)
+    const opacity = new THREE.InstancedBufferAttribute(
+      new Float32Array(INSTANCE_CAPACITY).fill(1),
+      1
+    )
+    const screenColor = new THREE.InstancedBufferAttribute(
+      new Float32Array(INSTANCE_CAPACITY * 3),
+      3
+    )
+    glitch.setUsage(THREE.DynamicDrawUsage)
+    opacity.setUsage(THREE.DynamicDrawUsage)
+    screenColor.setUsage(THREE.DynamicDrawUsage)
+    return { glitch, opacity, screenColor }
+  }, [])
+
+  // 4 geometry/material pairs shared by every monitor
+  const { parts, bounds } = useMemo(
+    () => prepareInstancedCRTAssets(scene, instanceAttributes, timeUniform, SCREEN_GLOW_INTENSITY),
+    [scene, instanceAttributes, timeUniform]
+  )
+
+  // The cloned geometries/materials are owned here - dispose on unmount
+  useEffect(() => {
+    return () => {
+      parts.forEach(({ geometry, material }) => {
+        geometry.dispose()
+        material.dispose()
+      })
+    }
+  }, [parts])
+
+  const register = useCallback((id, body) => {
+    bodyMapRef.current.set(id, body)
+  }, [])
+
+  const unregister = useCallback((id) => {
+    bodyMapRef.current.delete(id)
+    despawnStartRef.current.delete(id)
+  }, [])
+
+  // Map a pointer event's instanceId back to that monitor's physics body
+  const getBodyForInstance = useCallback((instanceId) => {
+    const monitor = monitorsRef.current[instanceId]
+    return monitor ? bodyMapRef.current.get(monitor.id) : null
+  }, [])
+
+  const { handlePointerDown } = useDragInteraction(getBodyForInstance)
+
+  // Compose physics transforms into instance matrices and drive the
+  // per-instance despawn glitch/dissolve and screen glow attributes
+  useFrame(({ clock }) => {
+    const time = clock.elapsedTime
+    timeUniform.value = time
+
+    const list = monitorsRef.current
+    const count = Math.min(list.length, INSTANCE_CAPACITY)
+    const { glitch, opacity, screenColor } = instanceAttributes
+
+    for (let i = 0; i < count; i++) {
+      const monitor = list[i]
+      const body = bodyMapRef.current.get(monitor.id)
+
+      if (body) {
+        const t = body.translation()
+        const r = body.rotation()
+        _position.set(t.x, t.y, t.z)
+        _quaternion.set(r.x, r.y, r.z, r.w)
+        _scale.setScalar(monitor.scale)
+        _matrix.compose(_position, _quaternion, _scale)
+      } else {
+        // Body not mounted yet - hide the instance this frame
+        _matrix.copy(_zeroMatrix)
+      }
+
+      let glitchIntensity = 0
+      let instanceOpacity = 1
+      if (monitor.isDespawning) {
+        let start = despawnStartRef.current.get(monitor.id)
+        if (start === undefined) {
+          start = time
+          despawnStartRef.current.set(monitor.id, time)
+          // Freeze the body so the pile settles around the fading monitor
+          // instead of jolting when it is removed
+          if (body) body.setEnabled(false)
+        }
+
+        const progress = Math.min((time - start) / DESPAWN_DURATION, 1)
+        // Phase 1 (0-65%): RGB glitch ramps up
+        // Phase 2 (65-100%): glitch at full, dissolve to nothing
+        if (progress < 0.65) {
+          glitchIntensity = progress * 1.54
+        } else {
+          glitchIntensity = 1
+          instanceOpacity = Math.max(1 - (progress - 0.65) * 2.86, 0)
+        }
+      }
+
+      glitch.array[i] = glitchIntensity
+      opacity.array[i] = instanceOpacity
+
+      const color = monitor.screenColor
+      screenColor.array[i * 3] = color.r
+      screenColor.array[i * 3 + 1] = color.g
+      screenColor.array[i * 3 + 2] = color.b
+
+      for (const mesh of meshRefs.current) {
+        if (mesh) mesh.setMatrixAt(i, _matrix)
+      }
+    }
+
+    glitch.needsUpdate = true
+    opacity.needsUpdate = true
+    screenColor.needsUpdate = true
+
+    for (const mesh of meshRefs.current) {
+      if (!mesh) continue
+      mesh.count = count
+      mesh.instanceMatrix.needsUpdate = true
+    }
+  })
+
+  return (
+    <>
+      {monitors.map((monitor) => (
+        <MonitorBody
+          key={monitor.id}
+          monitor={monitor}
+          bounds={bounds}
+          register={register}
+          unregister={unregister}
+        />
+      ))}
+
+      {parts.map((part, index) => (
+        <instancedMesh
+          key={index}
+          ref={(el) => {
+            meshRefs.current[index] = el
+            if (el) el.count = 0 // Nothing to draw until the frame loop runs
+          }}
+          args={[part.geometry, part.material, INSTANCE_CAPACITY]}
+          castShadow
+          receiveShadow
+          frustumCulled={false}
+          onPointerDown={handlePointerDown}
+        />
+      ))}
+    </>
   )
 }
 
@@ -143,42 +339,27 @@ function Boundaries({ width, height, depth, floorY }) {
     <>
       {/* Floor */}
       <RigidBody type="fixed" position={[0, floorY, 0]}>
-        <mesh>
-          <boxGeometry args={[width, wallThickness, depth]} />
-          <meshStandardMaterial visible={false} />
-        </mesh>
+        <CuboidCollider args={[width / 2, wallThickness / 2, depth / 2]} />
       </RigidBody>
 
       {/* Left wall */}
       <RigidBody type="fixed" position={[-width / 2, centerY, 0]}>
-        <mesh>
-          <boxGeometry args={[wallThickness, height, depth]} />
-          <meshStandardMaterial visible={false} />
-        </mesh>
+        <CuboidCollider args={[wallThickness / 2, height / 2, depth / 2]} />
       </RigidBody>
 
       {/* Right wall */}
       <RigidBody type="fixed" position={[width / 2, centerY, 0]}>
-        <mesh>
-          <boxGeometry args={[wallThickness, height, depth]} />
-          <meshStandardMaterial visible={false} />
-        </mesh>
+        <CuboidCollider args={[wallThickness / 2, height / 2, depth / 2]} />
       </RigidBody>
 
       {/* Back wall */}
       <RigidBody type="fixed" position={[0, centerY, -depth / 2]}>
-        <mesh>
-          <boxGeometry args={[width, height, wallThickness]} />
-          <meshStandardMaterial visible={false} />
-        </mesh>
+        <CuboidCollider args={[width / 2, height / 2, wallThickness / 2]} />
       </RigidBody>
 
       {/* Front wall */}
       <RigidBody type="fixed" position={[0, centerY, depth / 2]}>
-        <mesh>
-          <boxGeometry args={[width, height, wallThickness]} />
-          <meshStandardMaterial visible={false} />
-        </mesh>
+        <CuboidCollider args={[width / 2, height / 2, wallThickness / 2]} />
       </RigidBody>
     </>
   )
@@ -243,16 +424,18 @@ function calculateDimensions(viewportWidth, viewportHeight) {
  * Generate a single random monitor configuration
  * @param {number} id - Unique ID for this monitor
  * @param {Object} dimensions - Scene dimensions
+ * @param {boolean} isInitial - Initial batch spawns staggered through the
+ *   fall zone instead of all starting at the top
  * @returns {Object} Monitor configuration
  */
-function generateMonitor(id, dimensions) {
+function generateMonitor(id, dimensions, isInitial = false) {
   const { spawn, monitorScale } = dimensions
 
   return {
     id,
     position: [
       (Math.random() - 0.5) * spawn.width,
-      spawn.yMax, // Always spawn at the top
+      isInitial ? spawn.yMin + Math.random() * (spawn.yMax - spawn.yMin) : spawn.yMax,
       (Math.random() - 0.5) * spawn.depth,
     ],
     rotation: [
@@ -260,7 +443,16 @@ function generateMonitor(id, dimensions) {
       Math.random() * Math.PI,
       Math.random() * Math.PI,
     ],
+    // A little initial spin and sideways drift so monitors tumble like
+    // debris instead of falling rigidly straight down
+    angularVelocity: [
+      (Math.random() - 0.5) * 2 * TUMBLE_SPEED,
+      (Math.random() - 0.5) * 2 * TUMBLE_SPEED,
+      (Math.random() - 0.5) * 2 * TUMBLE_SPEED,
+    ],
+    linearVelocity: [(Math.random() - 0.5) * 2 * DRIFT_SPEED, 0, 0],
     scale: monitorScale.min + Math.random() * (monitorScale.max - monitorScale.min),
+    screenColor: GLOW_COLORS[Math.floor(Math.random() * GLOW_COLORS.length)],
     isDespawning: false,
   }
 }
@@ -305,13 +497,25 @@ function Scene() {
 
   return (
     <>
+      {/* Distant monitors recede into the background gradient's midtone */}
+      <fog attach="fog" args={[FOG_COLOR, 18, 42]} />
+
       {/* Ambient lighting for overall scene illumination */}
       <ambientLight intensity={LIGHTING.AMBIENT_INTENSITY} />
 
-      {/* Directional light for depth and definition */}
+      {/* Directional light for depth, definition, and the pile's shadows */}
       <directionalLight
         position={LIGHTING.DIRECTIONAL_POSITION}
         intensity={LIGHTING.DIRECTIONAL_INTENSITY}
+        castShadow
+        shadow-mapSize={[1024, 1024]}
+        shadow-camera-left={-30}
+        shadow-camera-right={30}
+        shadow-camera-top={30}
+        shadow-camera-bottom={-30}
+        shadow-camera-near={1}
+        shadow-camera-far={60}
+        shadow-bias={-0.0005}
       />
 
       {/* Physics world with gravity */}
@@ -322,16 +526,19 @@ function Scene() {
           depth={dimensions.boundary.depth}
           floorY={dimensions.boundary.floorY}
         />
-        {monitors.map((monitor) => (
-          <CRTMonitor
-            key={monitor.id}
-            position={monitor.position}
-            rotation={monitor.rotation}
-            scale={monitor.scale}
-            isDespawning={monitor.isDespawning}
-          />
-        ))}
+        <MonitorField monitors={monitors} />
       </Physics>
+
+      {/* Shadow catcher just above the physics floor - grounds the pile */}
+      <mesh
+        rotation-x={-Math.PI / 2}
+        position={[0, dimensions.boundary.floorY + 0.51, 0]}
+        receiveShadow
+      >
+        <planeGeometry args={[dimensions.boundary.width, dimensions.boundary.depth]} />
+        <shadowMaterial transparent opacity={0.28} />
+      </mesh>
+
     </>
   )
 }
@@ -343,9 +550,19 @@ function Scene() {
  * Responsive to screen size with boundaries
  */
 function FallingMonitors3D() {
+  // Skip the whole effect for users who prefer reduced motion - the login
+  // screen works fine over the plain background
+  const prefersReducedMotion = useMemo(
+    () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
+    []
+  )
+
+  if (prefersReducedMotion) return null
+
   return (
     <CanvasContainer>
       <Canvas
+        shadows
         camera={{ position: CAMERA.POSITION, fov: CAMERA.FOV }}
         gl={{
           alpha: true,
@@ -353,11 +570,15 @@ function FallingMonitors3D() {
           powerPreference: 'high-performance',
           stencil: false
         }}
-        dpr={[1, 2]}
+        dpr={[1, 1.5]}
         frameloop="always"
         style={{ background: 'transparent' }}
       >
-        <Scene />
+        {/* Suspense INSIDE the Canvas: useGLTF suspends here instead of
+            unmounting (and context-losing) the whole Canvas */}
+        <Suspense fallback={null}>
+          <Scene />
+        </Suspense>
       </Canvas>
     </CanvasContainer>
   )
