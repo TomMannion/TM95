@@ -1,10 +1,13 @@
 /**
  * Vaporwave Tractor Beam
  *
- * Creates a volumetric light cone with RGB chromatic aberration
- * matching the vaporwave aesthetic from FallingMonitors3D.
- * The cone hangs from the saucer's live position and terminates just past
- * the abducted icon, with a pulsing impact glow where it lands.
+ * A fake-volumetric light cone: two nested shells (hot core + soft outer
+ * halo) whose density is view-dependent - fragments facing the camera glow,
+ * silhouettes melt away - so the beam reads as a volume from any angle
+ * instead of a gradient painted on a tube. Energy rings travel UP the cone
+ * (it pulls), angular striations swirl in opposite directions per shell for
+ * parallax, and the whole beam sways gently from its anchor at the saucer.
+ * It terminates just past the abducted icon, with a pulsing impact glow.
  */
 
 import { useRef, useMemo, useEffect } from 'react'
@@ -15,157 +18,169 @@ const BEAM_HEIGHT = 8 // Unscaled cone geometry height
 const BEAM_OVERSHOOT = 1.5 // How far past the icon the beam reaches
 const PARTICLE_COUNT = 200
 
+const beamVertexShader = `
+  uniform float uTime;
+
+  varying vec2 vUv;
+  varying vec3 vViewNormal;
+
+  void main() {
+    vUv = uv;
+    vViewNormal = normalMatrix * normal;
+
+    // Gentle sway, strongest at the bottom (uv.y = 0), anchored at the
+    // saucer (uv.y = 1) so the cone feels alive without detaching
+    vec3 swayed = position;
+    float swayWeight = 1.0 - uv.y;
+    swayed.x += sin(uTime * 1.3 + position.y * 0.6) * 0.10 * swayWeight;
+    swayed.z += cos(uTime * 1.1 + position.y * 0.5) * 0.06 * swayWeight;
+
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(swayed, 1.0);
+  }
+`
+
+const beamFragmentShader = `
+  uniform float uTime;
+  uniform float uIntensity;
+  uniform float uShell; // 0 = inner core, 1 = outer halo
+
+  varying vec2 vUv;
+  varying vec3 vViewNormal;
+
+  #define TWO_PI 6.28318530718
+
+  // Improved hash function
+  float hash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.13);
+    p3 += dot(p3, p3.yzx + 3.333);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  // Smooth noise with better interpolation
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+
+    float a = hash(i);
+    float b = hash(i + vec2(1.0, 0.0));
+    float c = hash(i + vec2(0.0, 1.0));
+    float d = hash(i + vec2(1.0, 1.0));
+
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(a, b, u.x) + (c - a) * u.y * (1.0 - u.x) + (d - b) * u.x * u.y;
+  }
+
+  // Fractal Brownian Motion for more complex patterns
+  float fbm(vec2 p) {
+    float value = 0.0;
+    float amplitude = 0.5;
+    float frequency = 1.0;
+
+    for (int i = 0; i < 4; i++) {
+      value += amplitude * noise(p * frequency);
+      frequency *= 2.0;
+      amplitude *= 0.5;
+    }
+    return value;
+  }
+
+  void main() {
+    float time = mod(uTime, 300.0);
+    bool isOuter = uShell > 0.5;
+
+    // View-dependent density: surface facing the camera accumulates "depth"
+    // through the volume; silhouettes (normal perpendicular to view) fade to
+    // nothing, so the cone has no hard edges from any angle
+    float facing = abs(normalize(vViewNormal).z);
+    float body = pow(facing, isOuter ? 1.6 : 1.1);
+
+    // Vertical envelope: brighter toward the saucer, faded at the mouth
+    float verticalGradient = pow(1.0 - vUv.y, 1.3);
+
+    // Energy rings traveling UP the beam - the tractor pull. The core's
+    // rings run faster than the halo's for depth between the layers.
+    float ringSpeed = isOuter ? 2.1 : 3.4;
+    float rings = 0.80 + 0.20 * sin(vUv.y * 16.0 - time * ringSpeed);
+
+    // Angular light-shaft striations, periodic in the wrap angle (seamless)
+    // with an fbm-warped phase so they shimmer; the two shells swirl in
+    // opposite directions for parallax
+    float swirlDir = isOuter ? 1.0 : -1.0;
+    float striationFreq = isOuter ? 5.0 : 3.0;
+    float striations = 0.72 + 0.28 * sin(
+      vUv.x * TWO_PI * striationFreq
+      + swirlDir * time * 1.1
+      + fbm(vec2(vUv.x * 3.0, vUv.y * 2.0 - time * 0.35)) * 2.6
+    );
+
+    // Rising turbulence for the volumetric texture
+    float pattern = fbm(vUv * vec2(3.0, 4.0) + vec2(swirlDir * time * 0.2, -time * 0.45));
+
+    // Cyan/blue vaporwave palette; the core burns hotter and whiter
+    vec3 haloColor = vec3(0.30, 0.62, 1.0);
+    vec3 coreColor = vec3(0.62, 0.90, 1.0);
+    vec3 color = isOuter ? haloColor : coreColor;
+    color += pattern * vec3(0.10, 0.06, 0.16); // faint magenta-purple sparkle
+    color *= 0.85 + 0.3 * rings;
+
+    // Density composition
+    float alpha = body * verticalGradient * rings * striations * uIntensity;
+    alpha += pattern * 0.08 * body * uIntensity;
+
+    // Bottom fade (smoother and more gradual) and subtle top fade
+    alpha *= smoothstep(0.0, 0.35, vUv.y);
+    alpha *= 1.0 - smoothstep(0.85, 1.0, vUv.y);
+
+    // Per-shell strength, tuned so core + halo together match the old
+    // beam's overall brightness
+    alpha *= isOuter ? 0.30 : 0.5;
+
+    gl_FragColor = vec4(color, alpha);
+  }
+`
+
 export default function VaporwaveBeam({ ufoWorldRef, iconPos, intensity = 0 }) {
-  const beamRef = useRef()
+  const beamGroupRef = useRef()
   const particlesRef = useRef()
   const glowRef = useRef()
   const beamScaleRef = useRef(0) // Track beam extension (0 = retracted, 1 = fully extended)
   const intensityRef = useRef(0) // Damped toward the `intensity` target each frame
 
-  // Create beam geometry (cylinder with slight flare at bottom)
-  const beamGeometry = useMemo(() => {
-    // Create a cylinder with slightly larger bottom radius for subtle flare
-    return new THREE.CylinderGeometry(
-      1.2,  // radiusTop - narrower at UFO
-      1.8,  // radiusBottom - slightly wider at bottom for subtle flare
-      BEAM_HEIGHT,
-      32,   // radialSegments
-      1,    // heightSegments
-      true  // openEnded
-    )
+  // Uniform objects shared by both shells - written once per frame
+  const sharedUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uIntensity: { value: 0 }
+    }),
+    []
+  )
+
+  // Nested cone shells: a hot narrow core inside the wide soft halo,
+  // both flaring slightly toward the mouth
+  const beamGeometries = useMemo(() => {
+    const outer = new THREE.CylinderGeometry(1.2, 1.8, BEAM_HEIGHT, 32, 1, true)
+    const inner = new THREE.CylinderGeometry(0.55, 0.95, BEAM_HEIGHT, 32, 1, true)
+    return { outer, inner }
   }, [])
 
-  // Create vaporwave beam material with RGB chromatic aberration
-  const beamMaterial = useMemo(() => {
-    const material = new THREE.ShaderMaterial({
-      transparent: true,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
+  const beamMaterials = useMemo(() => {
+    const makeShell = (shell) =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        uniforms: {
+          uTime: sharedUniforms.uTime,
+          uIntensity: sharedUniforms.uIntensity,
+          uShell: { value: shell }
+        },
+        vertexShader: beamVertexShader,
+        fragmentShader: beamFragmentShader
+      })
 
-      uniforms: {
-        uTime: { value: 0 },
-        uIntensity: { value: 0 },
-        uColorShift: { value: 0.1 }
-      },
-
-      vertexShader: `
-        varying vec2 vUv;
-        varying vec3 vPosition;
-
-        void main() {
-          vUv = uv;
-          vPosition = position;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-
-      fragmentShader: `
-        uniform float uTime;
-        uniform float uIntensity;
-        uniform float uColorShift;
-
-        varying vec2 vUv;
-        varying vec3 vPosition;
-
-        // Improved hash function
-        float hash(vec2 p) {
-          vec3 p3 = fract(vec3(p.xyx) * 0.13);
-          p3 += dot(p3, p3.yzx + 3.333);
-          return fract((p3.x + p3.y) * p3.z);
-        }
-
-        // Smooth noise with better interpolation
-        float noise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-
-          float a = hash(i);
-          float b = hash(i + vec2(1.0, 0.0));
-          float c = hash(i + vec2(0.0, 1.0));
-          float d = hash(i + vec2(1.0, 1.0));
-
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(a, b, u.x) + (c - a) * u.y * (1.0 - u.x) + (d - b) * u.x * u.y;
-        }
-
-        // Fractal Brownian Motion for more complex patterns
-        float fbm(vec2 p) {
-          float value = 0.0;
-          float amplitude = 0.5;
-          float frequency = 1.0;
-
-          for (int i = 0; i < 4; i++) {
-            value += amplitude * noise(p * frequency);
-            frequency *= 2.0;
-            amplitude *= 0.5;
-          }
-          return value;
-        }
-
-        void main() {
-          // Distance from center for radial gradient
-          float centerDist = abs(vUv.x - 0.5) * 2.0;
-
-          // Vertical gradient (brighter at top near UFO)
-          float verticalGradient = pow(1.0 - vUv.y, 1.5);
-
-          // Volumetric core - bright center, fading edges
-          float core = 1.0 - centerDist;
-          core = pow(core, 2.5);
-
-          // Animated turbulence
-          vec2 turbulence = vec2(
-            fbm(vUv * 3.0 + vec2(uTime * 0.3, uTime * 0.2)),
-            fbm(vUv * 3.0 + vec2(uTime * 0.2, -uTime * 0.3))
-          );
-
-          // Flowing noise pattern - drifts around the beam axis (swirl) while
-          // streaming downward
-          float pattern = fbm(vUv * 4.0 + turbulence * 0.5 + vec2(uTime * 0.6, -uTime * 0.4));
-
-          // Subtle chromatic aberration for sci-fi feel
-          float r = verticalGradient * (core + pattern * 0.15);
-          float g = verticalGradient * (core + pattern * 0.1) * 0.85;
-          float b = verticalGradient * (core + pattern * 0.2) * 1.1;
-
-          // Cool cyan/blue sci-fi color palette
-          vec3 color = vec3(
-            r * 0.4 + b * 0.3,  // Touch of cyan-purple
-            g * 0.7 + b * 0.5,  // Green-blue
-            b * 1.0             // Strong blue
-          );
-
-          // Main alpha from core and gradient
-          float alpha = core * verticalGradient * uIntensity;
-
-          // Add subtle pattern to alpha
-          alpha += pattern * 0.1 * uIntensity;
-
-          // Smooth edge falloff
-          float edgeFade = 1.0 - smoothstep(0.3, 1.0, centerDist);
-          alpha *= edgeFade;
-
-          // Bottom fade (smoother and more gradual)
-          float bottomFade = smoothstep(0.0, 0.35, vUv.y);
-          alpha *= bottomFade;
-
-          // Top fade (subtle)
-          float topFade = 1.0 - smoothstep(0.85, 1.0, vUv.y);
-          alpha *= topFade;
-
-          // Reduce overall alpha for subtlety
-          alpha *= 0.4;
-
-          gl_FragColor = vec4(color, alpha);
-        }
-      `
-    })
-
-    return material
-    // The material is created once; the live intensity is pushed via the
-    // uIntensity uniform in useFrame, never by recreating the material
-  }, [])
+    return { outer: makeShell(1), inner: makeShell(0) }
+  }, [sharedUniforms])
 
   // Particle system: each particle spirals up the cone on its own helix
   const particles = useMemo(() => {
@@ -247,14 +262,16 @@ export default function VaporwaveBeam({ ufoWorldRef, iconPos, intensity = 0 }) {
   // Cleanup: Dispose of Three.js objects to prevent memory leaks
   useEffect(() => {
     return () => {
-      if (beamGeometry) beamGeometry.dispose()
-      if (beamMaterial) beamMaterial.dispose()
+      beamGeometries.outer.dispose()
+      beamGeometries.inner.dispose()
+      beamMaterials.outer.dispose()
+      beamMaterials.inner.dispose()
       if (particles) particles.geometry.dispose()
       if (particlesMaterial) particlesMaterial.dispose()
       if (glowGeometry) glowGeometry.dispose()
       if (glowMaterial) glowMaterial.dispose()
     }
-  }, [beamGeometry, beamMaterial, particles, particlesMaterial, glowGeometry, glowMaterial])
+  }, [beamGeometries, beamMaterials, particles, particlesMaterial, glowGeometry, glowMaterial])
 
   // Animation
   useFrame((state, delta) => {
@@ -263,6 +280,8 @@ export default function VaporwaveBeam({ ufoWorldRef, iconPos, intensity = 0 }) {
     // Smoothly approach the intensity target (0 or 1) so fades are continuous
     // rather than stepped
     intensityRef.current = THREE.MathUtils.damp(intensityRef.current, intensity, 5, delta)
+    sharedUniforms.uTime.value = time
+    sharedUniforms.uIntensity.value = intensityRef.current
 
     // Follow the saucer's actual (damped/eased) position, not its target,
     // so the beam never detaches during flight
@@ -273,14 +292,12 @@ export default function VaporwaveBeam({ ufoWorldRef, iconPos, intensity = 0 }) {
     const targetScale = intensity > 0 ? beamLength / BEAM_HEIGHT : 0
     beamScaleRef.current = THREE.MathUtils.damp(beamScaleRef.current, targetScale, 5, delta)
 
-    if (beamRef.current) {
-      beamRef.current.material.uniforms.uTime.value = time
-      beamRef.current.material.uniforms.uIntensity.value = intensityRef.current
-
-      // Keep the top (narrow point) of the cone at the UFO: the cone's origin
-      // is its geometric center, so offset down by half the scaled height
-      beamRef.current.scale.y = beamScaleRef.current
-      beamRef.current.position.set(
+    if (beamGroupRef.current) {
+      // Keep the top (narrow point) of the cones at the UFO: the cone's
+      // origin is its geometric center, so offset down by half the scaled
+      // height. Both shells live in this group.
+      beamGroupRef.current.scale.y = beamScaleRef.current
+      beamGroupRef.current.position.set(
         ufoPos.x,
         ufoPos.y - (BEAM_HEIGHT / 2) * beamScaleRef.current,
         ufoPos.z
@@ -333,8 +350,11 @@ export default function VaporwaveBeam({ ufoWorldRef, iconPos, intensity = 0 }) {
 
   return (
     <group>
-      {/* Main beam cone */}
-      <mesh ref={beamRef} geometry={beamGeometry} material={beamMaterial} />
+      {/* Beam shells: soft outer halo + hot inner core */}
+      <group ref={beamGroupRef}>
+        <mesh geometry={beamGeometries.outer} material={beamMaterials.outer} />
+        <mesh geometry={beamGeometries.inner} material={beamMaterials.inner} />
+      </group>
 
       {/* Particle system */}
       <points ref={particlesRef} geometry={particles.geometry} material={particlesMaterial} />
