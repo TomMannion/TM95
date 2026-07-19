@@ -6,9 +6,9 @@
 import resumeContent from '../../data/resume.html?raw'
 
 // Data version for future migrations
-// Bumped to 1.1.0 to reseed defaults so returning visitors get the updated
-// CV, the Cantonese Workbook shortcut, and the corrected email address.
-const DATA_VERSION = '1.1.0'
+// Bumped to 1.2.0 to reseed defaults so returning visitors get the
+// country-neutral CV (Japan relocation references removed).
+const DATA_VERSION = '1.2.0'
 
 // Storage keys
 const STORAGE_KEYS = {
