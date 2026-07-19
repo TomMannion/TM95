@@ -36,14 +36,19 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       shader.uniforms.uScreenGlow = { value: screenGlow }
     }
 
-    // Declare per-instance attributes and varyings
+    // Declare per-instance attributes and varyings. Screens also carry the
+    // raw local position (for sampling static in stable screen-space) and a
+    // per-instance phase from gl_InstanceID so no two tubes animate in sync.
     shader.vertexShader = `
       uniform float uTime;
       attribute float aGlitchIntensity;
       attribute float aOpacity;
       varying float vGlitchIntensity;
       varying float vInstanceOpacity;
-      ${isScreen ? 'attribute vec3 aScreenColor;\n      varying vec3 vScreenColor;' : ''}
+      ${isScreen ? `attribute vec3 aScreenColor;
+      varying vec3 vScreenColor;
+      varying vec3 vScreenLocalPos;
+      varying float vInstancePhase;` : ''}
       ${shader.vertexShader}
     `
 
@@ -51,7 +56,10 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       uniform float uTime;
       varying float vGlitchIntensity;
       varying float vInstanceOpacity;
-      ${isScreen ? 'uniform float uScreenGlow;\n      varying vec3 vScreenColor;' : ''}
+      ${isScreen ? `uniform float uScreenGlow;
+      varying vec3 vScreenColor;
+      varying vec3 vScreenLocalPos;
+      varying float vInstancePhase;` : ''}
       ${shader.fragmentShader}
     `
 
@@ -63,7 +71,9 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
 
       vGlitchIntensity = aGlitchIntensity;
       vInstanceOpacity = aOpacity;
-      ${isScreen ? 'vScreenColor = aScreenColor;' : ''}
+      ${isScreen ? `vScreenColor = aScreenColor;
+      vScreenLocalPos = position;
+      vInstancePhase = float(gl_InstanceID) * 7.31;` : ''}
 
       // Apply wavy distortion to vertex positions
       if (aGlitchIntensity > 0.0) {
@@ -194,22 +204,31 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       `
     )
 
-    // Phosphor glow: per-instance emissive with a CRT shimmer. Real tubes
-    // don't pulse on/off - they have a fast, small, irregular flicker, so
-    // two incommensurate high frequencies at low amplitude are summed, with
-    // the phase varied per screen color so monitors don't flicker in sync.
-    // Intensity stays > 1 so the bloom pass picks the screens out.
+    // Phosphor screens show animated TV static, tinted by the per-instance
+    // phosphor color. The grain refreshes at ~24fps (like real snow, not a
+    // smooth scroll) and each tube has its own phase offset. On top sits a
+    // fast, small, irregular flicker - real CRTs shimmer, they don't pulse.
     if (isScreen) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `
         #include <emissivemap_fragment>
         {
-          float flickerPhase = vScreenColor.b * 37.0 + vScreenColor.r * 21.0;
           float crtFlicker = 0.96
-            + 0.025 * sin(uTime * 47.0 + flickerPhase)
-            + 0.015 * sin(uTime * 91.3 + flickerPhase * 1.7);
-          totalEmissiveRadiance += vScreenColor * uScreenGlow * crtFlicker;
+            + 0.025 * sin(uTime * 47.0 + vInstancePhase)
+            + 0.015 * sin(uTime * 91.3 + vInstancePhase * 1.7);
+
+          // TV snow: hash grid over the tube face, re-rolled ~24x/second.
+          // Time is wrapped so hash precision doesn't degrade as the login
+          // screen sits open.
+          float staticTime = mod(floor(uTime * 24.0), 240.0) + vInstancePhase + 1.0;
+          float grain = staticNoise(vScreenLocalPos * 2.0, staticTime);
+
+          // Keep the tube clearly lit: static modulates brightness between
+          // ~45% and 100% rather than blacking out
+          float tube = 0.45 + 0.55 * grain;
+
+          totalEmissiveRadiance += vScreenColor * uScreenGlow * tube * crtFlicker;
         }
         `
       )

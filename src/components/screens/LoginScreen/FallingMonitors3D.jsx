@@ -48,7 +48,7 @@ import {
 const INSTANCE_CAPACITY = MAX_MONITORS + 16
 
 const DESPAWN_DURATION = 1.4 // seconds, matches the spawner's removal timer
-const SCREEN_GLOW_INTENSITY = 1.3 // self-lit tube; no bloom pass (halos fight the flat bg)
+const SCREEN_GLOW_INTENSITY = 1.6 // self-lit tube; no bloom pass (halos fight the flat bg)
 const TUMBLE_SPEED = 2 // rad/s max initial spin per axis
 const DRIFT_SPEED = 1.2 // units/s max initial sideways drift
 
