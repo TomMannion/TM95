@@ -49,6 +49,11 @@ const INSTANCE_CAPACITY = MAX_MONITORS + 16
 
 const DESPAWN_DURATION = 1.4 // seconds, matches the spawner's removal timer
 const SCREEN_GLOW_INTENSITY = 1.6 // self-lit tube; no bloom pass (halos fight the flat bg)
+
+// 3x3 tiled video of retro clips the screens sample - built by
+// scripts/build-screen-clips.sh; each monitor picks a random cell
+const SCREEN_CLIPS_URL = '/screen-clips.webm'
+const SCREEN_CELL_COUNT = 9
 const TUMBLE_SPEED = 2 // rad/s max initial spin per axis
 const DRIFT_SPEED = 1.2 // units/s max initial sideways drift
 
@@ -175,16 +180,76 @@ function MonitorField({ monitors }) {
       new Float32Array(INSTANCE_CAPACITY * 3),
       3
     )
+    const screenCell = new THREE.InstancedBufferAttribute(
+      new Float32Array(INSTANCE_CAPACITY),
+      1
+    )
     glitch.setUsage(THREE.DynamicDrawUsage)
     opacity.setUsage(THREE.DynamicDrawUsage)
     screenColor.setUsage(THREE.DynamicDrawUsage)
-    return { glitch, opacity, screenColor }
+    screenCell.setUsage(THREE.DynamicDrawUsage)
+    return { glitch, opacity, screenColor, screenCell }
   }, [])
+
+  // Uniforms for the tiled clip video the screens sample; hasVideo stays 0
+  // (static-only tubes) until the video is actually playing
+  const screenVideo = useMemo(
+    () => ({
+      tex: { value: null },
+      hasVideo: { value: 0 },
+      bounds: { value: new THREE.Vector4(0, 0, 1, 1) }
+    }),
+    []
+  )
+
+  useEffect(() => {
+    const video = document.createElement('video')
+    video.src = SCREEN_CLIPS_URL
+    video.muted = true
+    video.loop = true
+    video.playsInline = true
+    video.crossOrigin = 'anonymous'
+
+    const texture = new THREE.VideoTexture(video)
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.minFilter = THREE.LinearFilter
+    texture.magFilter = THREE.LinearFilter
+    texture.generateMipmaps = false
+
+    let cancelled = false
+    const onPlaying = () => {
+      if (cancelled) return
+      screenVideo.tex.value = texture
+      screenVideo.hasVideo.value = 1
+    }
+    video.addEventListener('playing', onPlaying)
+    // Muted + playsInline autoplay is allowed; if a browser still blocks it
+    // the screens simply keep their static fallback
+    video.play().catch(() => {})
+
+    return () => {
+      cancelled = true
+      video.removeEventListener('playing', onPlaying)
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+      texture.dispose()
+      screenVideo.tex.value = null
+      screenVideo.hasVideo.value = 0
+    }
+  }, [screenVideo])
 
   // 4 geometry/material pairs shared by every monitor
   const { parts, bounds } = useMemo(
-    () => prepareInstancedCRTAssets(scene, instanceAttributes, timeUniform, SCREEN_GLOW_INTENSITY),
-    [scene, instanceAttributes, timeUniform]
+    () =>
+      prepareInstancedCRTAssets(
+        scene,
+        instanceAttributes,
+        timeUniform,
+        SCREEN_GLOW_INTENSITY,
+        screenVideo
+      ),
+    [scene, instanceAttributes, timeUniform, screenVideo]
   )
 
   // The cloned geometries/materials are owned here - dispose on unmount
@@ -222,7 +287,7 @@ function MonitorField({ monitors }) {
 
     const list = monitorsRef.current
     const count = Math.min(list.length, INSTANCE_CAPACITY)
-    const { glitch, opacity, screenColor } = instanceAttributes
+    const { glitch, opacity, screenColor, screenCell } = instanceAttributes
 
     for (let i = 0; i < count; i++) {
       const monitor = list[i]
@@ -265,6 +330,7 @@ function MonitorField({ monitors }) {
 
       glitch.array[i] = glitchIntensity
       opacity.array[i] = instanceOpacity
+      screenCell.array[i] = monitor.screenCell
 
       const color = monitor.screenColor
       screenColor.array[i * 3] = color.r
@@ -279,6 +345,7 @@ function MonitorField({ monitors }) {
     glitch.needsUpdate = true
     opacity.needsUpdate = true
     screenColor.needsUpdate = true
+    screenCell.needsUpdate = true
 
     for (const mesh of meshRefs.current) {
       if (!mesh) continue
@@ -453,6 +520,7 @@ function generateMonitor(id, dimensions, isInitial = false) {
     linearVelocity: [(Math.random() - 0.5) * 2 * DRIFT_SPEED, 0, 0],
     scale: monitorScale.min + Math.random() * (monitorScale.max - monitorScale.min),
     screenColor: GLOW_COLORS[Math.floor(Math.random() * GLOW_COLORS.length)],
+    screenCell: Math.floor(Math.random() * SCREEN_CELL_COUNT),
     isDespawning: false,
   }
 }

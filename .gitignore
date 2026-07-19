@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Source GIFs for the CRT screen clips - large and only needed to rebuild
+# public/screen-clips.webm via scripts/build-screen-clips.sh
+assets-src/screen-gifs/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

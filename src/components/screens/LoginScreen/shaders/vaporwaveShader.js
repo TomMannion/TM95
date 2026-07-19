@@ -25,15 +25,22 @@
  * @param {Object} options
  * @param {Object} options.timeUniform - Shared {value} time uniform
  * @param {number} options.screenGlow - Emissive glow intensity; > 0 enables
- *   the per-instance phosphor glow (screen material only)
+ *   the per-instance phosphor screen (screen material only)
+ * @param {Object} [options.screenVideo] - Screen-material uniforms for the
+ *   3x3 tiled clip video: { tex: {value}, hasVideo: {value}, bounds: {value} }
+ *   where bounds is (minX, minY, 1/sizeX, 1/sizeY) of the screen face in
+ *   local space. While hasVideo is 0 the tube shows tinted static instead.
  */
-export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlow = 0 }) {
+export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlow = 0, screenVideo }) {
   const isScreen = screenGlow > 0
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform
     if (isScreen) {
       shader.uniforms.uScreenGlow = { value: screenGlow }
+      shader.uniforms.uScreenTex = screenVideo.tex
+      shader.uniforms.uHasVideo = screenVideo.hasVideo
+      shader.uniforms.uScreenBounds = screenVideo.bounds
     }
 
     // Declare per-instance attributes and varyings. Screens also carry the
@@ -46,9 +53,11 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       varying float vGlitchIntensity;
       varying float vInstanceOpacity;
       ${isScreen ? `attribute vec3 aScreenColor;
+      attribute float aScreenCell;
       varying vec3 vScreenColor;
       varying vec3 vScreenLocalPos;
-      varying float vInstancePhase;` : ''}
+      varying float vInstancePhase;
+      varying float vScreenCell;` : ''}
       ${shader.vertexShader}
     `
 
@@ -57,9 +66,13 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       varying float vGlitchIntensity;
       varying float vInstanceOpacity;
       ${isScreen ? `uniform float uScreenGlow;
+      uniform sampler2D uScreenTex;
+      uniform float uHasVideo;
+      uniform vec4 uScreenBounds;
       varying vec3 vScreenColor;
       varying vec3 vScreenLocalPos;
-      varying float vInstancePhase;` : ''}
+      varying float vInstancePhase;
+      varying float vScreenCell;` : ''}
       ${shader.fragmentShader}
     `
 
@@ -73,7 +86,8 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       vInstanceOpacity = aOpacity;
       ${isScreen ? `vScreenColor = aScreenColor;
       vScreenLocalPos = position;
-      vInstancePhase = float(gl_InstanceID) * 7.31;` : ''}
+      vInstancePhase = float(gl_InstanceID) * 7.31;
+      vScreenCell = aScreenCell;` : ''}
 
       // Apply wavy distortion to vertex positions
       if (aGlitchIntensity > 0.0) {
@@ -204,10 +218,12 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       `
     )
 
-    // Phosphor screens show animated TV static, tinted by the per-instance
-    // phosphor color. The grain refreshes at ~24fps (like real snow, not a
-    // smooth scroll) and each tube has its own phase offset. On top sits a
-    // fast, small, irregular flicker - real CRTs shimmer, they don't pulse.
+    // Phosphor screens play a cell of the 3x3 tiled clip video with a
+    // vaporwave treatment on top (chromatic fringe, magenta/cyan grade,
+    // scanlines, rolling band, a whisper of static). Until the video is
+    // playing - or if autoplay is blocked - the tube shows animated TV
+    // snow tinted by the per-instance phosphor color. Both sit under a
+    // fast, small, irregular flicker: real CRTs shimmer, they don't pulse.
     if (isScreen) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
@@ -224,11 +240,49 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
           float staticTime = mod(floor(uTime * 24.0), 240.0) + vInstancePhase + 1.0;
           float grain = staticNoise(vScreenLocalPos * 2.0, staticTime);
 
-          // Keep the tube clearly lit: static modulates brightness between
-          // ~45% and 100% rather than blacking out
-          float tube = 0.45 + 0.55 * grain;
+          vec3 tube;
+          if (uHasVideo > 0.5) {
+            // Local position -> 0..1 screen coords. The face looks down -z,
+            // so x is mirrored for a viewer facing the screen.
+            vec2 screenUv = clamp(
+              (vScreenLocalPos.xy - uScreenBounds.xy) * uScreenBounds.zw,
+              0.0, 1.0
+            );
+            screenUv.x = 1.0 - screenUv.x;
 
-          totalEmissiveRadiance += vScreenColor * uScreenGlow * tube * crtFlicker;
+            // Pick this monitor's cell in the 3x3 tile (cell 0 = top-left
+            // of the video; texture v = 1 is the top row). The cell UV is
+            // inset slightly so linear filtering and the chromatic fringe
+            // never sample a neighboring clip at the borders.
+            float cellIndex = mod(vScreenCell, 9.0);
+            vec2 cellOrigin = vec2(mod(cellIndex, 3.0), 2.0 - floor(cellIndex / 3.0)) / 3.0;
+            vec2 insetUv = 0.008 + screenUv * 0.984;
+            vec2 clipUv = cellOrigin + insetUv / 3.0;
+
+            // Chromatic fringe: pull the red/blue taps apart horizontally
+            vec2 fringe = vec2(0.0035, 0.0) / 3.0;
+            vec3 clip;
+            clip.r = texture2D(uScreenTex, clipUv + fringe).r;
+            clip.g = texture2D(uScreenTex, clipUv).g;
+            clip.b = texture2D(uScreenTex, clipUv - fringe).b;
+
+            // Vaporwave grade: lift magenta/cyan, floor the blacks purple
+            clip = clip * vec3(1.1, 0.9, 1.2) + vec3(0.04, 0.0, 0.07);
+
+            // Scanlines + a slow rolling brightness band
+            float scan = 0.82 + 0.18 * sin(screenUv.y * 260.0 + uTime * 1.5);
+            float band = 0.92 + 0.08 * sin(screenUv.y * 6.0 - uTime * 2.4 + vInstancePhase);
+
+            // A whisper of static over the picture
+            clip = mix(clip, vec3(grain), 0.10);
+
+            tube = clip * scan * band;
+          } else {
+            // Fallback: tinted TV snow, kept clearly lit (~45%..100%)
+            tube = vScreenColor * (0.45 + 0.55 * grain);
+          }
+
+          totalEmissiveRadiance += tube * uScreenGlow * crtFlicker;
         }
         `
       )
