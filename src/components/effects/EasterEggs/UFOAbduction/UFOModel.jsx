@@ -25,25 +25,27 @@ const ANIMATION_PHASES = {
 // Reusable Vector3 to avoid GC - created once outside component
 const targetVec = new THREE.Vector3()
 
-export default function UFOModel({ position, phase }) {
+export default function UFOModel({ position, initialPosition, phase }) {
   const meshRef = useRef()
   const modelRef = useRef() // Separate ref for the model itself (for spinning)
   const { scene } = useGLTF('/flying_saucer.glb')
-  const hasInitialized = useRef(false)
 
-  // Initialize position on first render
+  // Start at the explicit initial position; useFrame damps toward `position`
+  // from there. Idempotent, so a StrictMode double-run is harmless.
   useEffect(() => {
-    if (meshRef.current && !hasInitialized.current) {
-      meshRef.current.position.set(position[0], position[1], position[2])
-      hasInitialized.current = true
+    if (meshRef.current) {
+      const start = initialPosition || position
+      meshRef.current.position.set(start[0], start[1], start[2])
     }
     // Only run on mount - position updates are handled in useFrame
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Clone the scene to avoid modifying the cached version
-  const clonedScene = useMemo(() => {
+  // Clone the scene to avoid modifying the cached version, and cache the
+  // cloned materials so per-frame effects don't need to traverse the scene
+  const { clonedScene, materials } = useMemo(() => {
     const clone = scene.clone()
+    const clonedMaterials = []
 
     // Traverse and set up materials
     clone.traverse((child) => {
@@ -53,37 +55,21 @@ export default function UFOModel({ position, phase }) {
           child.material = child.material.clone()
           child.material.emissive = new THREE.Color(0x0066ff)
           child.material.emissiveIntensity = 0.2
+          clonedMaterials.push(child.material)
         }
       }
     })
 
-    return clone
+    return { clonedScene: clone, materials: clonedMaterials }
   }, [scene])
 
-  // Cleanup: Dispose of Three.js objects to prevent memory leaks
+  // Cleanup: dispose the cloned materials on unmount.
+  // Geometry is shared with the useGLTF cache and must not be disposed here.
   useEffect(() => {
     return () => {
-      if (clonedScene) {
-        clonedScene.traverse((child) => {
-          // Dispose geometry
-          if (child.geometry) {
-            child.geometry.dispose()
-          }
-
-          // Dispose material(s)
-          if (child.material) {
-            if (Array.isArray(child.material)) {
-              child.material.forEach(material => {
-                if (material.dispose) material.dispose()
-              })
-            } else {
-              if (child.material.dispose) child.material.dispose()
-            }
-          }
-        })
-      }
+      materials.forEach(material => material.dispose())
     }
-  }, [clonedScene])
+  }, [materials])
 
   // Animation loop
   useFrame((state, delta) => {
@@ -93,8 +79,9 @@ export default function UFOModel({ position, phase }) {
 
     // Spin the model on Y-axis (UFO spinning as it flies)
     // No lookAt - keeps UFO perfectly flat at all screen positions
+    // Scaled by delta so the spin rate is the same on 60Hz and 120Hz displays
     if (modelRef.current) {
-      modelRef.current.rotation.y += 0.02
+      modelRef.current.rotation.y += 1.2 * delta
     }
 
     // Set target position (reuse vector to avoid GC)
@@ -154,11 +141,10 @@ export default function UFOModel({ position, phase }) {
 
     // Pulse emissive intensity based on phase
     if (phase === ANIMATION_PHASES.BEAM_ACTIVATING || phase === ANIMATION_PHASES.ICON_LIFTING) {
-      clonedScene.traverse((child) => {
-        if (child.isMesh && child.material) {
-          child.material.emissiveIntensity = 0.2 + Math.sin(time * 4) * 0.1
-        }
-      })
+      const pulse = 0.2 + Math.sin(time * 4) * 0.1
+      for (const material of materials) {
+        material.emissiveIntensity = pulse
+      }
     }
   })
 

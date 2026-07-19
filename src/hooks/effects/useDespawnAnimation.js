@@ -6,63 +6,59 @@
  * Phase 2: Opacity fades out while glitch stays at full (65-100%)
  */
 
-import { useState, useEffect } from 'react'
+import { useRef, useMemo } from 'react'
+import { useFrame } from '@react-three/fiber'
+
+const DESPAWN_DURATION = 1.4 // seconds
 
 /**
  * Hook for managing despawn animation
+ * Drives the shader uniforms directly from the R3F frame loop — no React state,
+ * and the subscription is cleaned up automatically on unmount.
  * @param {boolean} isDespawning - Whether the object is despawning
  * @param {THREE.Group} clonedScene - The cloned 3D scene to animate
- * @returns {Object} { staticIntensity, opacity } - Current animation values
  */
 export function useDespawnAnimation(isDespawning, clonedScene) {
-  const [staticIntensity, setStaticIntensity] = useState(0)
-  const [opacity, setOpacity] = useState(1)
+  const startTimeRef = useRef(null)
 
-  useEffect(() => {
-    if (!isDespawning) return
-
-    const duration = 1400 // 1400ms animation (longer for smooth vaporwave effect)
-    const startTime = Date.now()
-
-    const animate = () => {
-      const elapsed = Date.now() - startTime
-      const progress = Math.min(elapsed / duration, 1)
-
-      let currentGlitchIntensity = 0
-      let currentOpacity = 1
-
-      // Phase 1 (0-65%): RGB glitch ramps up with waves
-      // Phase 2 (65-100%): Glitch at full, opacity fades out
-      if (progress < 0.65) {
-        // Glitch builds up over first 910ms
-        currentGlitchIntensity = progress * 1.54 // 0 to 1
-        currentOpacity = 1
-      } else {
-        // Glitch at full, fade out over last 490ms
-        currentGlitchIntensity = 1
-        currentOpacity = 1 - ((progress - 0.65) * 2.86)
-      }
-
-      setStaticIntensity(currentGlitchIntensity)
-      setOpacity(currentOpacity)
-
-      // Update shader uniforms
+  // Cache the shader materials once instead of traversing the scene every frame
+  const materials = useMemo(() => {
+    const found = []
+    if (clonedScene) {
       clonedScene.traverse((child) => {
         if (child.isMesh && child.material?.userData?.uTime) {
-          child.material.userData.uTime.value = performance.now() * 0.003
-          child.material.userData.uGlitchIntensity.value = currentGlitchIntensity
-          child.material.userData.uOpacity.value = currentOpacity
-          child.material.opacity = currentOpacity
+          found.push(child.material)
         }
       })
+    }
+    return found
+  }, [clonedScene])
 
-      if (progress < 1) {
-        requestAnimationFrame(animate)
-      }
+  useFrame(({ clock }) => {
+    if (!isDespawning) return
+
+    if (startTimeRef.current === null) {
+      startTimeRef.current = clock.elapsedTime
+    }
+    const progress = Math.min((clock.elapsedTime - startTimeRef.current) / DESPAWN_DURATION, 1)
+
+    // Phase 1 (0-65%): RGB glitch ramps up with waves
+    // Phase 2 (65-100%): Glitch at full, opacity fades out
+    let glitchIntensity
+    let opacity
+    if (progress < 0.65) {
+      glitchIntensity = progress * 1.54 // 0 to 1
+      opacity = 1
+    } else {
+      glitchIntensity = 1
+      opacity = 1 - ((progress - 0.65) * 2.86)
     }
 
-    animate()
-  }, [isDespawning, clonedScene])
-
-  return { staticIntensity, opacity }
+    for (const material of materials) {
+      material.userData.uTime.value = clock.elapsedTime * 3
+      material.userData.uGlitchIntensity.value = glitchIntensity
+      material.userData.uOpacity.value = opacity
+      material.opacity = opacity
+    }
+  })
 }

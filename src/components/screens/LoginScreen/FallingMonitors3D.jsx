@@ -58,7 +58,8 @@ const CanvasContainer = styled.div`
 
 /**
  * Individual CRT monitor with physics body
- * Uses hull collider for accurate collision detection
+ * Uses a cuboid collider — a CRT is essentially a box, and cuboid-cuboid
+ * contacts are Rapier's cheapest narrow-phase path
  *
  * @param {Object} props
  * @param {number[]} props.position - [x, y, z] position in 3D space
@@ -69,7 +70,6 @@ const CanvasContainer = styled.div`
 function CRTMonitor({ position, rotation, scale, isDespawning }) {
   const { scene } = useGLTF('/CRT_Monitor.glb')
   const rigidBodyRef = useRef()
-  const [currentScale] = useState(scale)
 
   // Clone scene to create independent instance for this monitor with vaporwave shader
   const clonedScene = useMemo(() => cloneAndPrepareCRTScene(scene), [scene])
@@ -80,17 +80,14 @@ function CRTMonitor({ position, rotation, scale, isDespawning }) {
   // Despawn animation hook
   useDespawnAnimation(isDespawning, clonedScene)
 
-  // Cleanup: Dispose of Three.js objects to prevent memory leaks
+  // Cleanup: dispose the cloned materials on unmount.
+  // Geometry is NOT disposed — scene.clone() shares geometry with the useGLTF
+  // cache, so disposing it here would delete GPU buffers still in use by
+  // every other monitor.
   useEffect(() => {
     return () => {
       if (clonedScene) {
         clonedScene.traverse((child) => {
-          // Dispose geometry
-          if (child.geometry) {
-            child.geometry.dispose()
-          }
-
-          // Dispose material(s)
           if (child.material) {
             if (Array.isArray(child.material)) {
               child.material.forEach(material => {
@@ -113,11 +110,11 @@ function CRTMonitor({ position, rotation, scale, isDespawning }) {
       restitution={PHYSICS.RESTITUTION}
       friction={PHYSICS.FRICTION}
       mass={PHYSICS.MASS}
-      colliders="hull"
+      colliders="cuboid"
     >
       <primitive
         object={clonedScene}
-        scale={currentScale}
+        scale={scale}
         onPointerDown={handlePointerDown}
       />
     </RigidBody>
@@ -278,12 +275,21 @@ function generateMonitor(id, dimensions) {
 function Scene() {
   const { viewport } = useThree()
   const [dimensions, setDimensions] = useState(null)
+  const [pageHidden, setPageHidden] = useState(document.hidden)
 
   // Calculate dimensions based on viewport
   useEffect(() => {
     const dims = calculateDimensions(window.innerWidth, window.innerHeight)
     setDimensions(dims)
   }, [viewport.width, viewport.height])
+
+  // Pause physics while the tab is hidden so bodies don't accumulate energy
+  // or interpenetrate while rendering is suspended
+  useEffect(() => {
+    const onVisibilityChange = () => setPageHidden(document.hidden)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [])
 
   // Use monitor spawner hook
   const monitors = useMonitorSpawner(
@@ -309,7 +315,7 @@ function Scene() {
       />
 
       {/* Physics world with gravity */}
-      <Physics gravity={[0, PHYSICS.GRAVITY, 0]}>
+      <Physics gravity={[0, PHYSICS.GRAVITY, 0]} paused={pageHidden}>
         <Boundaries
           width={dimensions.boundary.width}
           height={dimensions.boundary.height}

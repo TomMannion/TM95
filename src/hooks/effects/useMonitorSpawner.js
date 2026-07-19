@@ -11,6 +11,8 @@
 
 import { useState, useEffect, useRef } from 'react'
 
+const DESPAWN_ANIMATION_MS = 1400 // Match vaporwave glitch animation duration
+
 /**
  * Hook for managing monitor spawning
  * @param {boolean} isReady - Whether spawning should start
@@ -33,11 +35,16 @@ export function useMonitorSpawner(
   const [isSpawning, setIsSpawning] = useState(false)
   const nextIdRef = useRef(0)
   const dimensionsRef = useRef(dimensions)
+  const monitorsRef = useRef(monitors)
 
-  // Keep dimensions ref updated
+  // Keep refs updated so the spawn timer can read current values without re-arming
   useEffect(() => {
     dimensionsRef.current = dimensions
   }, [dimensions])
+
+  useEffect(() => {
+    monitorsRef.current = monitors
+  }, [monitors])
 
   // Initialize with some monitors immediately (only once)
   useEffect(() => {
@@ -55,60 +62,59 @@ export function useMonitorSpawner(
   useEffect(() => {
     if (!isSpawning) return
 
+    let cancelled = false
+    let spawnTimer = null
+    const removalTimers = new Set()
+
+    const spawnOne = () => {
+      const currentDims = dimensionsRef.current
+      if (!currentDims) return
+
+      const newMonitor = generateMonitor(nextIdRef.current++, currentDims)
+      const nonDespawning = monitorsRef.current.filter(m => !m.isDespawning)
+
+      // At the limit: mark the oldest monitor for despawn, remove it once its
+      // animation finishes, and add the new one immediately
+      if (nonDespawning.length >= maxMonitors) {
+        const despawnId = nonDespawning[0].id
+
+        setMonitors(current => [
+          ...current.map(m => (m.id === despawnId ? { ...m, isDespawning: true } : m)),
+          newMonitor
+        ])
+
+        const removalTimer = setTimeout(() => {
+          removalTimers.delete(removalTimer)
+          setMonitors(current => current.filter(m => m.id !== despawnId))
+        }, DESPAWN_ANIMATION_MS)
+        removalTimers.add(removalTimer)
+      } else {
+        setMonitors(current => [...current, newMonitor])
+      }
+    }
+
     const scheduleNextSpawn = () => {
       const delay = spawnInterval.MIN + Math.random() * (spawnInterval.MAX - spawnInterval.MIN)
 
-      return setTimeout(() => {
-        setMonitors(prev => {
-          // Use current dimensions from ref (doesn't trigger re-render on resize)
-          const currentDims = dimensionsRef.current
-          if (!currentDims) return prev
-
-          // Count non-despawning monitors
-          const nonDespawningCount = prev.filter(m => !m.isDespawning).length
-
-          // If we're at or over the limit (counting only non-despawning monitors), mark one for despawn
-          if (nonDespawningCount >= maxMonitors) {
-            // Find first monitor that's not already despawning
-            const firstNonDespawningIndex = prev.findIndex(m => !m.isDespawning)
-
-            // If all are despawning, just add new monitor anyway
-            if (firstNonDespawningIndex === -1) {
-              const newMonitor = generateMonitor(nextIdRef.current++, currentDims)
-              return [...prev, newMonitor]
-            }
-
-            // Mark oldest non-despawning monitor as despawning
-            const updatedMonitors = prev.map((monitor, index) =>
-              index === firstNonDespawningIndex ? { ...monitor, isDespawning: true } : monitor
-            )
-
-            // After animation duration, remove it
-            setTimeout(() => {
-              setMonitors(current => {
-                // Remove the monitor that was marked as despawning
-                return current.filter(mon => mon.id !== prev[firstNonDespawningIndex].id)
-              })
-            }, 1400) // Match animation duration (1400ms for vaporwave glitch)
-
-            // Add new monitor immediately (allows multiple despawns at once)
-            const newMonitor = generateMonitor(nextIdRef.current++, currentDims)
-            return [...updatedMonitors, newMonitor]
-          } else {
-            // Just add new monitor
-            const newMonitor = generateMonitor(nextIdRef.current++, currentDims)
-            return [...prev, newMonitor]
-          }
-        })
-
-        // Schedule the next spawn
+      spawnTimer = setTimeout(() => {
+        if (cancelled) return
+        // Physics is paused while the tab is hidden; spawning would pile
+        // interpenetrating bodies at the spawn point
+        if (!document.hidden) {
+          spawnOne()
+        }
         scheduleNextSpawn()
       }, delay)
     }
 
-    const timeout = scheduleNextSpawn()
+    scheduleNextSpawn()
 
-    return () => clearTimeout(timeout)
+    return () => {
+      cancelled = true
+      clearTimeout(spawnTimer)
+      removalTimers.forEach(clearTimeout)
+      removalTimers.clear()
+    }
   }, [isSpawning, maxMonitors, spawnInterval, generateMonitor])
 
   return monitors

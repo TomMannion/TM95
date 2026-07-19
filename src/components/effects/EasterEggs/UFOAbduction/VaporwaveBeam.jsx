@@ -13,6 +13,7 @@ export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
   const beamRef = useRef()
   const particlesRef = useRef()
   const beamScaleRef = useRef(0) // Track beam extension (0 = retracted, 1 = fully extended)
+  const intensityRef = useRef(0) // Damped toward the `intensity` target each frame
 
   // Create beam geometry (cylinder with slight flare at bottom)
   const beamGeometry = useMemo(() => {
@@ -37,7 +38,7 @@ export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
 
       uniforms: {
         uTime: { value: 0 },
-        uIntensity: { value: intensity },
+        uIntensity: { value: 0 },
         uColorShift: { value: 0.1 }
       },
 
@@ -154,7 +155,9 @@ export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
     })
 
     return material
-  }, [intensity])
+    // The material is created once; the live intensity is pushed via the
+    // uIntensity uniform in useFrame, never by recreating the material
+  }, [])
 
   // Create particle system for beam
   const particlesGeometry = useMemo(() => {
@@ -213,10 +216,14 @@ export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
 
   // Animation
   useFrame((state, delta) => {
+    // Smoothly approach the intensity target (0 or 1) so fades are continuous
+    // rather than stepped
+    intensityRef.current = THREE.MathUtils.damp(intensityRef.current, intensity, 5, delta)
+
     if (beamRef.current) {
       // Update shader uniforms
       beamRef.current.material.uniforms.uTime.value = state.clock.getElapsedTime()
-      beamRef.current.material.uniforms.uIntensity.value = intensity
+      beamRef.current.material.uniforms.uIntensity.value = intensityRef.current
 
       // Position beam at UFO location
       beamRef.current.position.set(ufoPosition[0], ufoPosition[1], ufoPosition[2])

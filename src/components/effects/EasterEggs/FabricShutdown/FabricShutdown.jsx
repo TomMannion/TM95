@@ -9,10 +9,10 @@ import { Cloth } from "./Cloth";
  */
 function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
   const meshRef = useRef();
-  const clothRef = useRef();
   const startTimeRef = useRef(null);
   const unpinTriggeredRef = useRef(false);
   const firstFrameRenderedRef = useRef(false);
+  const completedRef = useRef(false);
 
   // Physics parameters
   const gravity = useMemo(() => ({ x: 0, y: -5, z: 0 }), []); // Gentle gravity for slow, graceful fall
@@ -41,8 +41,6 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
   // This is just a fallback in case something goes wrong
   const maxTimeout = 10; // seconds
 
-  clothRef.current = cloth;
-
   // Create texture from screenshot
   const texture = useMemo(() => {
     if (!screenshot) {
@@ -55,6 +53,13 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
     tex.magFilter = THREE.LinearFilter;
     return tex;
   }, [screenshot]);
+
+  // Dispose GPU resources on unmount rather than relying on context teardown
+  useEffect(() => {
+    return () => {
+      if (texture) texture.dispose();
+    };
+  }, [texture]);
 
   // Create geometry
   const geometry = useMemo(() => {
@@ -77,8 +82,12 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
     return geo;
   }, [cloth]);
 
+  useEffect(() => {
+    return () => geometry.dispose();
+  }, [geometry]);
+
   useFrame((state, delta) => {
-    if (!meshRef.current || !clothRef.current) return;
+    if (!meshRef.current) return;
 
     // Signal first frame has rendered
     if (!firstFrameRenderedRef.current) {
@@ -99,15 +108,15 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
 
     // Trigger unpinning after 0.3 seconds
     if (elapsed > 0.3 && !unpinTriggeredRef.current) {
-      clothRef.current.startUnpinning();
+      cloth.startUnpinning();
       unpinTriggeredRef.current = true;
     }
 
     // Update cloth physics
-    clothRef.current.update(delta, gravity, wind);
+    cloth.update(delta, gravity, wind);
 
     // Update mesh geometry
-    const positions = clothRef.current.getPositions();
+    const positions = cloth.getPositions();
 
     meshRef.current.geometry.attributes.position.array = positions;
     meshRef.current.geometry.attributes.position.needsUpdate = true;
@@ -128,7 +137,13 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
     const isOffScreen = lowestY < -visibleHeight * 1.5;
     const safetyTimeoutExceeded = elapsed > maxTimeout;
 
-    if ((isOffScreen || safetyTimeoutExceeded) && elapsed > 0.8 && onComplete) {
+    if (
+      (isOffScreen || safetyTimeoutExceeded) &&
+      elapsed > 0.8 &&
+      onComplete &&
+      !completedRef.current
+    ) {
+      completedRef.current = true;
       onComplete();
     }
   });

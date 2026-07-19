@@ -71,6 +71,7 @@ const CanvasContainer = styled.div`
 function UFOScene({
   phase,
   ufoPosition,
+  ufoStartPosition,
   beamActive,
   beamIntensity
 }) {
@@ -82,6 +83,7 @@ function UFOScene({
       {phase !== ANIMATION_PHASES.IDLE && (
         <UFOModel
           position={ufoPosition}
+          initialPosition={ufoStartPosition}
           phase={phase}
         />
       )}
@@ -107,10 +109,10 @@ export default function UFOAbduction3D({
 }) {
   const [phase, setPhase] = useState(ANIMATION_PHASES.IDLE)
   const [ufoPosition, setUfoPosition] = useState([0, 0, 0])
+  const [ufoStartPosition, setUfoStartPosition] = useState([0, 0, 0])
   const [beamActive, setBeamActive] = useState(false)
   const [beamIntensity, setBeamIntensity] = useState(0)
   const timerRef = useRef(null)
-  const hasStartedRef = useRef(false) // Track if animation has started
 
   // Convert screen coordinates to 3D world coordinates for orthographic camera
   const screenTo3D = useCallback((screenX, screenY, targetZ = 0) => {
@@ -138,21 +140,17 @@ export default function UFOAbduction3D({
       setPhase(ANIMATION_PHASES.IDLE)
       setBeamActive(false)
       setBeamIntensity(0)
-      hasStartedRef.current = false // Reset for next activation
       return
     }
 
-    // Only run animation sequence ONCE per activation
-    if (hasStartedRef.current) {
-      return
-    }
+    // Cancellation flag: set on cleanup (unmount, deactivation, or a StrictMode
+    // re-run) so the async sequence stops at its next checkpoint instead of
+    // running to completion and calling onComplete on an already-reset hook
+    let cancelled = false
 
-    hasStartedRef.current = true
-
-    // Clear any existing timer
-    if (timerRef.current) {
-      clearTimeout(timerRef.current)
-    }
+    const wait = (ms) => new Promise(resolve => {
+      timerRef.current = setTimeout(resolve, ms)
+    })
 
     // Start animation sequence - Fly in, position above icon, fly out
     const runSequence = async () => {
@@ -172,67 +170,50 @@ export default function UFOAbduction3D({
         const rightEdgeWorld = screenTo3D(window.innerWidth + 200, randomEntryY)
         const leftEdgeWorld = screenTo3D(-600, randomExitY) // Exit much further left so it doesn't slow down
 
-        // IMPORTANT: Set position to starting point FIRST, then change phase
-        // This ensures UFOModel mounts with the correct starting position
-        setUfoPosition([rightEdgeWorld[0], rightEdgeWorld[1], 0]) // Start WAY off-screen to the right, random height
-
-        // Wait a frame for position state to update
-        await new Promise(resolve => setTimeout(resolve, 16))
-
-        // NOW change phase to make UFOModel render
+        // Start off-screen right, fly to the icon. UFOModel takes the start
+        // position as an explicit prop, so these can all be set in one batch —
+        // no need to wait frames between state updates for mount ordering.
+        setUfoStartPosition([rightEdgeWorld[0], rightEdgeWorld[1], 0])
+        setUfoPosition([targetX, targetY, targetZ])
         setPhase(ANIMATION_PHASES.UFO_ENTERING)
 
-        // Wait another frame for UFOModel to mount and read the position
-        await new Promise(resolve => setTimeout(resolve, 100))
-
-        // Now set target to icon position - UFO will smoothly fly there!
-        setUfoPosition([targetX, targetY, targetZ])
-
         // Wait for UFO to arrive
-        await new Promise((resolve) => {
-          timerRef.current = setTimeout(resolve, TIMING.UFO_ENTER)
-        })
+        await wait(TIMING.UFO_ENTER)
+        if (cancelled) return
 
         // Phase 2: UFO hovers above the clicked icon
         setPhase(ANIMATION_PHASES.UFO_POSITIONING)
 
         // Brief hover before beam activates
-        await new Promise(resolve => {
-          timerRef.current = setTimeout(resolve, 200)
-        })
+        await wait(200)
+        if (cancelled) return
 
-        // Phase 3: Activate vaporwave beam
+        // Phase 3: Activate vaporwave beam. Intensity is a target — the beam
+        // damps its uIntensity uniform toward it in its own useFrame.
         setPhase(ANIMATION_PHASES.BEAM_ACTIVATING)
         setBeamActive(true)
-
-        // Fade in beam intensity (beam extends downward)
-        for (let i = 0; i <= 10; i++) {
-          setBeamIntensity(i / 10)
-          await new Promise(resolve => setTimeout(resolve, 50))
-        }
+        setBeamIntensity(1)
+        await wait(TIMING.BEAM_ACTIVATE)
+        if (cancelled) return
 
         // Icon is being "beamed up" (fades out via Desktop.jsx vaporwave effect)
         // Hold beam for dramatic effect while icon fades
         setPhase(ANIMATION_PHASES.ICON_LIFTING)
-        await new Promise(resolve => {
-          timerRef.current = setTimeout(resolve, 2000)
-        })
+        await wait(2000)
+        if (cancelled) return
 
-        // Fade out beam
-        for (let i = 10; i >= 0; i--) {
-          setBeamIntensity(i / 10)
-          await new Promise(resolve => setTimeout(resolve, 50))
-        }
-
+        // Fade out beam, giving it a moment to retract before unmounting
+        setBeamIntensity(0)
+        await wait(500)
+        if (cancelled) return
         setBeamActive(false)
 
         // Phase 4: UFO exits to left off-screen at random height
         setPhase(ANIMATION_PHASES.UFO_EXITING)
         setUfoPosition([leftEdgeWorld[0], leftEdgeWorld[1], 0]) // Exit WAY off-screen to the left, random height
 
-        await new Promise(resolve => {
-          timerRef.current = setTimeout(resolve, TIMING.UFO_EXIT)
-        })
+        await wait(TIMING.UFO_EXIT)
+        if (cancelled) return
 
         // Complete
         setPhase(ANIMATION_PHASES.COMPLETE)
@@ -240,6 +221,7 @@ export default function UFOAbduction3D({
           onComplete()
         }
       } catch (error) {
+        if (cancelled) return
         console.error('Error in UFO animation sequence:', error)
         // Reset state on error
         setPhase(ANIMATION_PHASES.IDLE)
@@ -252,13 +234,9 @@ export default function UFOAbduction3D({
 
     runSequence()
 
-    // DON'T clear timeout on cleanup - let the animation complete!
-    // The animation will clean up when it finishes or when isActive becomes false
     return () => {
-      // Only clear if we're actually becoming inactive
-      if (!isActive && timerRef.current) {
-        clearTimeout(timerRef.current)
-      }
+      cancelled = true
+      clearTimeout(timerRef.current)
     }
     // Only depend on isActive - iconPosition is captured in closure when isActive becomes true
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -280,6 +258,7 @@ export default function UFOAbduction3D({
         <UFOScene
           phase={phase}
           ufoPosition={ufoPosition}
+          ufoStartPosition={ufoStartPosition}
           beamActive={beamActive}
           beamIntensity={beamIntensity}
         />
