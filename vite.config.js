@@ -46,6 +46,14 @@ export default defineConfig({
             return 'vendor-react'
           }
 
+          // Rapier physics (~2MB, mostly base64-embedded WASM) is only used
+          // by the login screen's falling monitors. Split it from the shared
+          // three chunk so the UFO / fabric easter eggs don't download it.
+          // Must be matched before the @react-three rule below.
+          if (id.includes('/@react-three/rapier') || id.includes('/@dimforge/')) {
+            return 'vendor-rapier'
+          }
+
           // Three.js + 3D ecosystem - only reached via dynamic import()
           // (login screen + easter eggs), so this chunk loads on demand.
           if (
@@ -73,10 +81,11 @@ export default defineConfig({
         }
       }
     },
-    // vendor-three (Three.js + drei + rapier WASM physics) is intentionally
-    // large but is fully code-split / lazy-loaded, so it never affects the
-    // initial page load. Raise the limit so the build stays clean while still
-    // warning if a genuinely eager chunk regresses in size.
-    chunkSizeWarningLimit: 3500
+    // vendor-rapier (~2.3MB base64 WASM) and vendor-three (~0.9MB) are
+    // intentionally large but fully code-split / lazy-loaded, so they never
+    // affect the initial page load. Keep the limit just above the biggest
+    // lazy chunk so the build stays clean while still warning if a genuinely
+    // eager chunk regresses in size.
+    chunkSizeWarningLimit: 2400
   }
 })

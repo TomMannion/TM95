@@ -74,6 +74,23 @@ function Desktop() {
   // UFO Abduction Easter Egg
   const { ufoProps, triggerAbduction, isIconAbducted, isIconDisabled, isIconReturning } = useUFOAbduction()
 
+  // Warm the lazy 3D chunks (and their module-scope GLB preloads) during idle
+  // time, so the first easter-egg trigger doesn't stall on downloading the
+  // three.js chunk + model + shader compile
+  useEffect(() => {
+    const warmUp = () => {
+      import('../../effects/EasterEggs/UFOAbduction/UFOAbduction3D')
+      import('../../effects/EasterEggs/FabricShutdown')
+    }
+    if ('requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(warmUp, { timeout: 10000 })
+      return () => window.cancelIdleCallback(id)
+    }
+    // Safari has no requestIdleCallback
+    const id = setTimeout(warmUp, 3000)
+    return () => clearTimeout(id)
+  }, [])
+
   useEffect(() => {
     if (isIdle) {
       setShowScreensaver(true)
