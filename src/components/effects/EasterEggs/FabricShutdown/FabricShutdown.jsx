@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useMemo, useCallback } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { Cloth } from "./Cloth";
+import { VAPORWAVE } from "@/styles/vaporwavePalette";
 
 /**
  * ClothMesh Component
@@ -51,6 +52,9 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
     tex.needsUpdate = true;
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
+    // The screenshot is sRGB; without this three treats it as linear and the
+    // cloth renders visibly brighter than the desktop it replaces
+    tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }, [screenshot]);
 
@@ -71,7 +75,8 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
     // Set UVs for texture mapping
     geo.setAttribute("uv", new THREE.BufferAttribute(cloth.getUVs(), 2));
 
-    // Initial positions
+    // The position attribute wraps the cloth's persistent array - the sim
+    // writes into it in place, so per-frame updates only flag needsUpdate
     geo.setAttribute(
       "position",
       new THREE.BufferAttribute(cloth.getPositions(), 3)
@@ -115,10 +120,8 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
     // Update cloth physics
     cloth.update(delta, gravity, wind);
 
-    // Update mesh geometry
+    // Write positions into the persistent attribute array and re-upload
     const positions = cloth.getPositions();
-
-    meshRef.current.geometry.attributes.position.array = positions;
     meshRef.current.geometry.attributes.position.needsUpdate = true;
     meshRef.current.geometry.computeVertexNormals();
 
@@ -149,18 +152,31 @@ function ClothMesh({ screenshot, onComplete, onFirstFrame }) {
   });
 
   return (
-    <mesh ref={meshRef} geometry={geometry}>
-      <meshStandardMaterial
-        map={texture}
-        side={THREE.DoubleSide}
-        roughness={0.9}
-        metalness={0.0}
-        emissive={new THREE.Color(0x222222)}
-        emissiveIntensity={0.3}
-        // Ensure material is visible even without texture
-        color={texture ? 0xffffff : 0xff0000}
-      />
-    </mesh>
+    <group>
+      {/* Front: the desktop screenshot. Lighting is calibrated so a flat,
+          camera-facing cloth shows the texture at ~1.0x - the first frame is
+          indistinguishable from the live desktop */}
+      <mesh ref={meshRef} geometry={geometry}>
+        <meshStandardMaterial
+          map={texture}
+          side={THREE.FrontSide}
+          roughness={0.9}
+          metalness={0.0}
+          // Ensure material is visible even without texture
+          color={texture ? 0xffffff : 0xff0000}
+        />
+      </mesh>
+      {/* Back: a tinted fabric reverse, so folds that flip toward the camera
+          read as cloth instead of a mirrored desktop */}
+      <mesh geometry={geometry}>
+        <meshStandardMaterial
+          side={THREE.BackSide}
+          color={VAPORWAVE.FABRIC_BACKING}
+          roughness={0.95}
+          metalness={0.0}
+        />
+      </mesh>
+    </group>
   );
 }
 
@@ -214,18 +230,21 @@ export default function FabricShutdown({ screenshot, onComplete, onReady }) {
         pointerEvents: "none",
       }}
     >
+      {/* `flat` disables tone mapping so the screenshot's colors pass through
+          untouched - required for a seamless handoff from the live desktop */}
       <Canvas
+        flat
         camera={cameraSettings}
         gl={{
           alpha: true,
           antialias: true,
         }}
       >
-        {/* Lighting */}
-        <ambientLight intensity={1.2} />
-        <directionalLight position={[0, 0, 10]} intensity={1.5} />
-        <directionalLight position={[5, 5, 5]} intensity={0.5} />
-        <directionalLight position={[-5, -5, -5]} intensity={0.3} />
+        {/* Lighting calibrated to sum to 1.0 on a flat, camera-facing cloth:
+            the first frame matches the desktop exactly, and shading only
+            appears once folds tilt away from the head-on directional */}
+        <ambientLight intensity={0.55} />
+        <directionalLight position={[0, 0, 10]} intensity={0.45} />
 
         {/* Cloth */}
         <ClothMesh

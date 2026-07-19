@@ -2,12 +2,27 @@
  * Verlet Integration Cloth Physics Engine
  * Based on the Three.js official cloth example and RobertoLovece/Cloth implementation
  * Enhanced with realistic physics: velocity-dependent drag and Perlin noise turbulence
+ *
+ * The simulation runs every frame for ~2800 points, so the hot loops are
+ * written allocation-free: forces are scalars, turbulence layers are sampled
+ * on a sparse grid and interpolated, and positions are written into one
+ * persistent Float32Array shared with the mesh's BufferAttribute.
  */
 
 import { createNoise3D } from 'simplex-noise';
 
 // Create noise generator for realistic turbulence
 const noise3D = createNoise3D();
+
+// Constraint stiffness per stick type. Structural sticks hold the weave
+// together; shear diagonals are softer so folds can still form.
+const STRUCTURAL_STIFFNESS = 0.28;
+const SHEAR_STIFFNESS = 0.14;
+const CONSTRAINT_ITERATIONS = 3;
+
+// The two coarse turbulence layers vary slowly in space, so they are sampled
+// every COARSE_STEP grid points and bilinearly interpolated in between.
+const COARSE_STEP = 4;
 
 class Point {
   constructor(x, y, z) {
@@ -35,13 +50,9 @@ class Point {
       const dragMagnitude = dragCoefficient * speed * speed;
 
       // Normalize velocity and apply drag in opposite direction
-      const velocityNormX = velocityX / speed;
-      const velocityNormY = velocityY / speed;
-      const velocityNormZ = velocityZ / speed;
-
-      this.acceleration.x -= velocityNormX * dragMagnitude;
-      this.acceleration.y -= velocityNormY * dragMagnitude;
-      this.acceleration.z -= velocityNormZ * dragMagnitude;
+      this.acceleration.x -= (velocityX / speed) * dragMagnitude;
+      this.acceleration.y -= (velocityY / speed) * dragMagnitude;
+      this.acceleration.z -= (velocityZ / speed) * dragMagnitude;
     }
 
     // Store current position
@@ -65,10 +76,10 @@ class Point {
     this.acceleration.z = 0;
   }
 
-  applyForce(force) {
-    this.acceleration.x += force.x;
-    this.acceleration.y += force.y;
-    this.acceleration.z += force.z;
+  applyForce(x, y, z) {
+    this.acceleration.x += x;
+    this.acceleration.y += y;
+    this.acceleration.z += z;
   }
 
   pin() {
@@ -81,9 +92,10 @@ class Point {
 }
 
 class Stick {
-  constructor(pointA, pointB) {
+  constructor(pointA, pointB, stiffness) {
     this.pointA = pointA;
     this.pointB = pointB;
+    this.stiffness = stiffness;
 
     // Calculate rest length
     const dx = pointB.position.x - pointA.position.x;
@@ -101,11 +113,9 @@ class Stick {
     if (distance === 0) return;
 
     const difference = (this.length - distance) / distance;
-    // Ultra-soft stiffness for very floppy fabric behavior
-    const stiffness = 0.01;
-    const offsetX = dx * difference * stiffness;
-    const offsetY = dy * difference * stiffness;
-    const offsetZ = dz * difference * stiffness;
+    const offsetX = dx * difference * this.stiffness;
+    const offsetY = dy * difference * this.stiffness;
+    const offsetZ = dz * difference * this.stiffness;
 
     // Apply constraint
     if (!this.pointA.pinned) {
@@ -136,6 +146,16 @@ export class Cloth {
     this.unpinStartTime = 0;
     this.unpinning = false;
 
+    // Persistent buffers - written in place every frame, never reallocated
+    this.positionsArray = new Float32Array((segmentsX + 1) * (segmentsY + 1) * 3);
+
+    // Coarse turbulence sample grids (large + medium layer, x and z channels)
+    this.coarseCols = Math.floor(segmentsX / COARSE_STEP) + 1;
+    this.coarseRows = Math.floor(segmentsY / COARSE_STEP) + 1;
+    const coarseSize = this.coarseCols * this.coarseRows;
+    this.coarseTurbX = new Float32Array(coarseSize);
+    this.coarseTurbZ = new Float32Array(coarseSize);
+
     this.init();
   }
 
@@ -165,17 +185,20 @@ export class Cloth {
 
         // Horizontal stick
         if (x < this.segmentsX) {
-          const stick = new Stick(this.points[index], this.points[index + 1]);
-          this.sticks.push(stick);
+          this.sticks.push(
+            new Stick(this.points[index], this.points[index + 1], STRUCTURAL_STIFFNESS)
+          );
         }
 
         // Vertical stick
         if (y < this.segmentsY) {
-          const stick = new Stick(
-            this.points[index],
-            this.points[index + this.segmentsX + 1]
+          this.sticks.push(
+            new Stick(
+              this.points[index],
+              this.points[index + this.segmentsX + 1],
+              STRUCTURAL_STIFFNESS
+            )
           );
-          this.sticks.push(stick);
         }
       }
     }
@@ -186,18 +209,18 @@ export class Cloth {
         const index = y * (this.segmentsX + 1) + x;
 
         // Diagonal 1
-        const stick1 = new Stick(
-          this.points[index],
-          this.points[index + this.segmentsX + 2]
+        this.sticks.push(
+          new Stick(this.points[index], this.points[index + this.segmentsX + 2], SHEAR_STIFFNESS)
         );
-        this.sticks.push(stick1);
 
         // Diagonal 2
-        const stick2 = new Stick(
-          this.points[index + 1],
-          this.points[index + this.segmentsX + 1]
+        this.sticks.push(
+          new Stick(
+            this.points[index + 1],
+            this.points[index + this.segmentsX + 1],
+            SHEAR_STIFFNESS
+          )
         );
-        this.sticks.push(stick2);
       }
     }
   }
@@ -205,6 +228,38 @@ export class Cloth {
   startUnpinning() {
     this.unpinning = true;
     this.unpinStartTime = this.time;
+  }
+
+  /**
+   * Sample the two coarse turbulence layers (large + medium) at every
+   * COARSE_STEP-th grid point. sampleCoarseTurbulence + the bilinear reads in
+   * update() replace per-point sampling: the layers' spatial frequency is low
+   * enough that interpolation is visually identical, and it cuts the number
+   * of noise3D calls per frame by ~60%.
+   */
+  sampleCoarseTurbulence() {
+    const spatialScale = 0.3;
+    const timeScale = 0.8;
+    const gridW = this.segmentsX + 1;
+
+    let i = 0;
+    for (let cy = 0; cy < this.coarseRows; cy++) {
+      const gy = Math.min(cy * COARSE_STEP, this.segmentsY);
+      for (let cx = 0; cx < this.coarseCols; cx++) {
+        const gx = Math.min(cx * COARSE_STEP, this.segmentsX);
+        const p = this.points[gy * gridW + gx].position;
+
+        // Layer 1: Large-scale turbulence (slow, big movements)
+        // Layer 2: Medium-scale turbulence (moderate frequency)
+        this.coarseTurbX[i] =
+          noise3D(p.x * spatialScale * 0.5, p.y * spatialScale * 0.5, this.time * timeScale * 0.3) * 1.5 +
+          noise3D(p.x * spatialScale, p.y * spatialScale, this.time * timeScale * 0.6) * 0.8;
+        this.coarseTurbZ[i] =
+          noise3D(p.x * spatialScale * 0.5 + 100, p.y * spatialScale * 0.5, this.time * timeScale * 0.3) * 1.5 +
+          noise3D(p.x * spatialScale + 200, p.y * spatialScale, this.time * timeScale * 0.6) * 0.8;
+        i++;
+      }
+    }
   }
 
   update(deltaTime, gravity, wind) {
@@ -227,92 +282,87 @@ export class Cloth {
       }
     }
 
-    // Apply forces to all points
-    this.points.forEach((point) => {
-      // Gravity
-      point.applyForce(gravity);
+    this.sampleCoarseTurbulence();
 
-      // Realistic turbulence using Perlin noise (chaotic, non-repeating)
-      // Multi-scale noise for natural air turbulence patterns
+    // Apply forces to all points - scalar math only, no per-point allocations
+    const spatialScale = 0.3;
+    const timeScale = 0.8;
+    const invStep = 1 / COARSE_STEP;
+    const coarseCols = this.coarseCols;
+    const coarseRows = this.coarseRows;
 
-      // Spatial scale for noise sampling
-      const spatialScale = 0.3;
-      const timeScale = 0.8;
+    for (let y = 0; y <= this.segmentsY; y++) {
+      // Bilinear cell + weight along y for the coarse turbulence grids
+      const fy = Math.min(y * invStep, coarseRows - 1);
+      const cy0 = Math.floor(fy);
+      const cy1 = Math.min(cy0 + 1, coarseRows - 1);
+      const wy = fy - cy0;
 
-      // Layer 1: Large-scale turbulence (slow, big movements)
-      const largeTurbulence = {
-        x: noise3D(
-          point.position.x * spatialScale * 0.5,
-          point.position.y * spatialScale * 0.5,
-          this.time * timeScale * 0.3
-        ) * 1.5,
-        z: noise3D(
-          point.position.x * spatialScale * 0.5 + 100,
-          point.position.y * spatialScale * 0.5,
-          this.time * timeScale * 0.3
-        ) * 1.5,
-      };
+      for (let x = 0; x <= this.segmentsX; x++) {
+        const point = this.points[y * (this.segmentsX + 1) + x];
+        const p = point.position;
 
-      // Layer 2: Medium-scale turbulence (moderate frequency)
-      const mediumTurbulence = {
-        x: noise3D(
-          point.position.x * spatialScale,
-          point.position.y * spatialScale,
-          this.time * timeScale * 0.6
-        ) * 0.8,
-        z: noise3D(
-          point.position.x * spatialScale + 200,
-          point.position.y * spatialScale,
-          this.time * timeScale * 0.6
-        ) * 0.8,
-      };
+        const fx = Math.min(x * invStep, coarseCols - 1);
+        const cx0 = Math.floor(fx);
+        const cx1 = Math.min(cx0 + 1, coarseCols - 1);
+        const wx = fx - cx0;
 
-      // Layer 3: Fine-scale turbulence (high frequency, small movements)
-      const fineTurbulence = {
-        x: noise3D(
-          point.position.x * spatialScale * 2.0,
-          point.position.y * spatialScale * 2.0,
-          this.time * timeScale * 1.2
-        ) * 0.4,
-        z: noise3D(
-          point.position.x * spatialScale * 2.0 + 300,
-          point.position.y * spatialScale * 2.0,
-          this.time * timeScale * 1.2
-        ) * 0.4,
-      };
+        // Bilinear interpolation of the combined large+medium layers
+        const i00 = cy0 * coarseCols + cx0;
+        const i10 = cy0 * coarseCols + cx1;
+        const i01 = cy1 * coarseCols + cx0;
+        const i11 = cy1 * coarseCols + cx1;
 
-      // Combine base wind with multi-scale turbulence
-      // Minimal Y-axis turbulence (gravity dominates vertical motion)
-      const windForce = {
-        x: wind.x + largeTurbulence.x + mediumTurbulence.x + fineTurbulence.x,
-        y: wind.y, // No Y turbulence - gravity dominates
-        z: wind.z + largeTurbulence.z + mediumTurbulence.z + fineTurbulence.z,
-      };
-      point.applyForce(windForce);
-    });
+        const coarseX =
+          (this.coarseTurbX[i00] * (1 - wx) + this.coarseTurbX[i10] * wx) * (1 - wy) +
+          (this.coarseTurbX[i01] * (1 - wx) + this.coarseTurbX[i11] * wx) * wy;
+        const coarseZ =
+          (this.coarseTurbZ[i00] * (1 - wx) + this.coarseTurbZ[i10] * wx) * (1 - wy) +
+          (this.coarseTurbZ[i01] * (1 - wx) + this.coarseTurbZ[i11] * wx) * wy;
+
+        // Layer 3: Fine-scale turbulence (high frequency, small movements) -
+        // sampled per point to keep the detail the coarse grid can't carry
+        const fineX =
+          noise3D(p.x * spatialScale * 2.0, p.y * spatialScale * 2.0, this.time * timeScale * 1.2) * 0.4;
+        const fineZ =
+          noise3D(p.x * spatialScale * 2.0 + 300, p.y * spatialScale * 2.0, this.time * timeScale * 1.2) * 0.4;
+
+        // Gravity + base wind + multi-scale turbulence in one accumulation.
+        // Minimal Y-axis turbulence (gravity dominates vertical motion)
+        point.applyForce(
+          gravity.x + wind.x + coarseX + fineX,
+          gravity.y + wind.y,
+          gravity.z + wind.z + coarseZ + fineZ
+        );
+      }
+    }
 
     // Update point positions using normalized delta
-    this.points.forEach((point) => {
-      point.update(normalizedDelta);
-    });
+    for (let i = 0; i < this.points.length; i++) {
+      this.points[i].update(normalizedDelta);
+    }
 
     // Apply constraints multiple times for stability
-    // Reduced from 5 to 2 iterations to allow more flexibility and fabric-like behavior
-    const iterations = 2;
-    for (let i = 0; i < iterations; i++) {
-      this.sticks.forEach((stick) => {
-        stick.constrain();
-      });
+    for (let iter = 0; iter < CONSTRAINT_ITERATIONS; iter++) {
+      for (let i = 0; i < this.sticks.length; i++) {
+        this.sticks[i].constrain();
+      }
     }
   }
 
+  /**
+   * Write current point positions into the persistent array and return it.
+   * The same Float32Array instance backs the mesh's position BufferAttribute,
+   * so the caller only needs to flag needsUpdate.
+   */
   getPositions() {
-    const positions = new Float32Array(this.points.length * 3);
-    this.points.forEach((point, i) => {
-      positions[i * 3] = point.position.x;
-      positions[i * 3 + 1] = point.position.y;
-      positions[i * 3 + 2] = point.position.z;
-    });
+    const positions = this.positionsArray;
+    for (let i = 0; i < this.points.length; i++) {
+      const p = this.points[i].position;
+      positions[i * 3] = p.x;
+      positions[i * 3 + 1] = p.y;
+      positions[i * 3 + 2] = p.z;
+    }
     return positions;
   }
 
@@ -325,9 +375,11 @@ export class Cloth {
         const c = a + this.segmentsX + 1;
         const d = c + 1;
 
-        // Two triangles per quad
-        indices.push(a, c, b);
-        indices.push(b, c, d);
+        // Two triangles per quad, wound counter-clockwise as seen from the
+        // camera (+z) so FrontSide faces the viewer - this lets the mesh
+        // render the screenshot on the front and a fabric tint on the back
+        indices.push(a, b, c);
+        indices.push(b, d, c);
       }
     }
     return new Uint16Array(indices);

@@ -11,7 +11,9 @@ export const VAPORWAVE = {
   MAGENTA: '#ff71ce',
   PURPLE: '#b967ff',
   INDIGO: '#1a0b3d',
-  BEAM_CYAN: '#00ddff'
+  BEAM_CYAN: '#00ddff',
+  // Muted purple for the fabric-shutdown cloth's reverse side
+  FABRIC_BACKING: '#4a2c6b'
 }
 
 // Screen-glow candidates for CRT monitor phosphor tints
