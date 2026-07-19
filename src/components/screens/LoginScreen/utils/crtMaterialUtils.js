@@ -55,23 +55,25 @@ export function prepareInstancedCRTAssets(
       geometry.setAttribute('aScreenColor', instanceAttributes.screenColor)
       geometry.setAttribute('aScreenCell', instanceAttributes.screenCell)
 
-      // Map the video to the visible front aperture, not the primitive's
-      // full bounding box - the glass geometry extends under the bezel, so
-      // bbox mapping hides the outer band of the picture and makes clips
-      // look oversized. The aperture is the x/y extent of the vertices that
-      // lie on the front plane (minimum z, front faces -z).
+      // Map the video to the display quad, not the primitive's full
+      // bounding box. This primitive holds TWO things: the flat 4-vertex
+      // screen quad (recessed at the primitive's maximum z) and a small
+      // power knob that pokes out front-most at the lower-left - so both
+      // the full bbox and any "front-most vertices" rule land on knob
+      // geometry and stretch or collapse the picture. The quad is the
+      // vertices at the maximum-z slice.
       const positions = geometry.attributes.position
-      let minZ = Infinity
+      let maxZ = -Infinity
       for (let i = 0; i < positions.count; i++) {
-        minZ = Math.min(minZ, positions.getZ(i))
+        maxZ = Math.max(maxZ, positions.getZ(i))
       }
-      const frontEpsilon = 0.01 // include gently curved front-face verts
+      const sliceEpsilon = 0.01
       let minX = Infinity
       let maxX = -Infinity
       let minY = Infinity
       let maxY = -Infinity
       for (let i = 0; i < positions.count; i++) {
-        if (positions.getZ(i) <= minZ + frontEpsilon) {
+        if (positions.getZ(i) >= maxZ - sliceEpsilon) {
           const x = positions.getX(i)
           const y = positions.getY(i)
           if (x < minX) minX = x
