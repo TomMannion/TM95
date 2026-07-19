@@ -371,7 +371,15 @@ function MonitorField({ monitors }) {
           key={index}
           ref={(el) => {
             meshRefs.current[index] = el
-            if (el) el.count = 0 // Nothing to draw until the frame loop runs
+            if (el) {
+              el.count = 0 // Nothing to draw until the frame loop runs
+              // Raycasting broad-phase: three lazily computes an InstancedMesh
+              // bounding sphere ONCE from a snapshot of the instance matrices
+              // and never refreshes it, so pointer events silently stop
+              // hitting monitors that have moved. A permanent sphere covering
+              // the whole play area lets the per-instance test decide instead.
+              el.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 80)
+            }
           }}
           args={[part.geometry, part.material, INSTANCE_CAPACITY]}
           castShadow
