@@ -22,6 +22,7 @@ import { constrainIconPosition, constrainIconGroup } from '@/utils'
  * @param {Function} params.saveDesktopIconPositions - Save positions to store
  * @param {Set} params.selectedIcons - Set of selected icon IDs
  * @param {Object} params.viewportConstraints - Viewport constraints for icon positioning
+ * @param {Function} params.onDropToRecycleBin - Called with deletable items dropped on the recycle bin
  * @returns {Object} { handleDragStart, handleDragEnd }
  */
 export function useDesktopDragAndDrop({
@@ -31,7 +32,8 @@ export function useDesktopDragAndDrop({
   setAllItems,
   saveDesktopIconPositions,
   selectedIcons = new Set(),
-  viewportConstraints
+  viewportConstraints,
+  onDropToRecycleBin
 }) {
   /**
    * Handle drag start - focus windows when they start dragging
@@ -54,7 +56,7 @@ export function useDesktopDragAndDrop({
    * Handle drag end - update positions for icons or windows
    */
   const handleDragEnd = (event) => {
-    const { active, delta } = event
+    const { active, delta, over } = event
 
     if (!active || !delta) return
 
@@ -63,6 +65,20 @@ export function useDesktopDragAndDrop({
 
     // Handle desktop icon dragging
     if (draggedItem) {
+      // Dropping on the recycle bin deletes instead of repositioning
+      if (over?.data?.current?.isRecycleBin) {
+        const candidates = (selectedIcons.has(draggedItem.id) && selectedIcons.size > 1)
+          ? [...selectedIcons].map(id => allItems.find(i => i.id === id)).filter(Boolean)
+          : [draggedItem]
+        const targets = candidates.filter(i => !i.isApp && i.path)
+
+        if (targets.length > 0) {
+          onDropToRecycleBin?.(targets)
+          return
+        }
+        // Only app shortcuts were dragged - fall through to normal repositioning
+      }
+
       // Check if we're dragging a selected icon with multiple selections
       const isDraggingMultiple = selectedIcons.has(draggedItem.id) && selectedIcons.size > 1
 

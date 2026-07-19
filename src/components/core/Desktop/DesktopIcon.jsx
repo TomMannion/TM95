@@ -12,7 +12,7 @@
 
 import { memo, useRef, useMemo } from 'react'
 import styled from 'styled-components'
-import { useDraggable } from '@dnd-kit/core'
+import { useDraggable, useDroppable } from '@dnd-kit/core'
 import BounceIcon from '../../effects/BounceIcon/BounceIcon'
 import SwayIcon from '../../effects/BounceIcon/SwayIcon'
 import {
@@ -36,6 +36,11 @@ const DesktopIconContainer = styled.div`
 
   /* Selected state - Windows 95 style */
   ${props => props.$isSelected && `
+    background: rgba(0, 0, 180, 0.1);
+  `}
+
+  /* Highlight when a deletable item is dragged over the recycle bin */
+  ${props => props.$isDropTarget && `
     background: rgba(0, 0, 180, 0.1);
   `}
 
@@ -136,6 +141,20 @@ const DraggableDesktopIcon = memo(({
     disabled: isNonInteractive // Disable dragging when non-interactive
   })
 
+  // The recycle bin doubles as a drop target for deleting items.
+  // The id must be unique per icon (same-id registrations clobber each
+  // other in dnd-kit) and differ from the draggable id.
+  const isRecycleBin = Boolean(item.isApp && item.appId === 'recycle-bin')
+  const { isOver, active, setNodeRef: setDropNodeRef } = useDroppable({
+    id: `droppable-${item.id}`,
+    data: { isRecycleBin: true },
+    disabled: !isRecycleBin
+  })
+
+  // Only highlight when something deletable is hovering
+  const isDropTarget = isRecycleBin && isOver &&
+    Boolean(active?.data?.current?.item && !active.data.current.item.isApp)
+
   // Double-tap detection for mobile
   const lastTapRef = useRef(0)
 
@@ -213,7 +232,10 @@ const DraggableDesktopIcon = memo(({
 
   return (
     <DesktopIconContainer
-      ref={setNodeRef}
+      ref={node => {
+        setNodeRef(node)
+        setDropNodeRef(node)
+      }}
       style={style}
       onClick={isInteractionDisabled ? undefined : onClick}
       onDoubleClick={isInteractionDisabled ? undefined : onDoubleClick}
@@ -224,6 +246,7 @@ const DraggableDesktopIcon = memo(({
       $isNonInteractive={isNonInteractive}
       $isBeingAbducted={isBeingAbducted}
       $isSelected={isSelected}
+      $isDropTarget={isDropTarget}
       data-dnd-draggable="true"
       className="dnd-draggable"
       {...(isInteractionDisabled ? {} : listeners)}

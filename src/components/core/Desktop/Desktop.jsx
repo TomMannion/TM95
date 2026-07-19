@@ -3,7 +3,7 @@ import styled, { useTheme } from 'styled-components'
 import { getItemIcon } from '@/utils'
 import {
   DndContext,
-  useDroppable,
+  pointerWithin,
   PointerSensor,
   useSensor,
   useSensors
@@ -213,12 +213,14 @@ function Desktop() {
   // Context menu actions
   const {
     handleDeleteItem,
+    handleDropOnRecycleBin,
     handleOpenItem,
     handleItemProperties,
     handleRefreshDesktop,
     handleDesktopSettings,
     handleRenameSubmit,
     handleRenameCancel,
+    startRename,
     handleNewFolder,
     handleNewTextDocument
   } = useDesktopContextActions({
@@ -247,10 +249,6 @@ function Desktop() {
 
   const sensors = useSensors(pointerSensor)
 
-  const { setNodeRef: setDropRef } = useDroppable({
-    id: 'desktop-drop-zone'
-  })
-
   const { handleDragStart: originalHandleDragStart, handleDragEnd: originalHandleDragEnd } = useDesktopDragAndDrop({
     allItems,
     localPositions,
@@ -258,7 +256,11 @@ function Desktop() {
     setAllItems,
     saveDesktopIconPositions,
     selectedIcons,
-    viewportConstraints
+    viewportConstraints,
+    onDropToRecycleBin: (items) => {
+      handleDropOnRecycleBin(items)
+      clearSelection()
+    }
   })
 
   // Drag handlers with multi-drag visual feedback
@@ -297,9 +299,8 @@ function Desktop() {
 
   return (
     <>
-    <DndContext sensors={sensors} onDragStart={handleDragStart} onDragMove={handleDragMove} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={handleDragStart} onDragMove={handleDragMove} onDragEnd={handleDragEnd}>
       <DesktopContainer
-        ref={setDropRef}
         onContextMenu={handleDesktopRightClick}
         onClick={(e) => handleDesktopClick(e, justCompletedSelection)}
         onPointerDown={handlePointerDown}
@@ -343,6 +344,7 @@ function Desktop() {
           onClose={handleCloseContextMenu}
           onOpenItem={handleOpenItem}
           onDeleteItem={handleDeleteItem}
+          onStartRename={startRename}
           onItemProperties={handleItemProperties}
           onRefreshDesktop={handleRefreshDesktop}
           onNewFolder={handleNewFolder}

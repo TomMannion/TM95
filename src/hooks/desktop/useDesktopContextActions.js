@@ -7,6 +7,7 @@
 
 import { useFileSystemStore } from '@/stores'
 import { useRecycleBinStore } from '@/stores'
+import { useDesktopStore } from '@/stores'
 import { SYSTEM_ICONS } from '../../config/ui/iconRegistry'
 import { renderIcon } from '@/utils'
 import { toast } from '@/utils'
@@ -31,52 +32,67 @@ export function useDesktopContextActions({
   const { getRecycleBinContents } = useRecycleBinStore()
 
   /**
+   * Check if an item is the resume file (gets special delete treatment)
+   */
+  const isResumeItem = (item) => item.path && (item.path.includes('resume.html') || item.path.includes('Resume'))
+
+  /**
+   * Delete an item to the recycle bin and refresh the desktop
+   */
+  const deleteToBin = async (item) => {
+    await deleteItem(item.path)
+
+    // Force refresh desktop to show updated file list
+    setLocalPositions({...localPositions})
+
+    // Trigger immediate recycle bin icon update
+    const binItems = await getRecycleBinContents()
+    setRecycleBinHasItems(binItems.length > 0)
+  }
+
+  /**
+   * Multi-step "are you REALLY sure?" confirmation for the resume
+   */
+  const showResumeDeleteConfirm = (item) => {
+    dialogManager.multiConfirm(
+      'Delete Resume?',
+      [
+        {
+          message: `Are you sure you want to delete '${item.name}'?`,
+          icon: renderIcon(SYSTEM_ICONS.question, 32)
+        },
+        {
+          message: `Are you absolutely certain? Maybe give it another read first?`,
+          icon: '😅'
+        },
+        {
+          message: `Well, it's your desktop... but remember, you can always recover it from the Recycle Bin if you change your mind!`,
+          icon: '🤷'
+        }
+      ],
+      async () => {
+        // On final Yes - delete the item
+        try {
+          await deleteToBin(item)
+        } catch (_error) {
+          dialogManager.error('Delete Error', `Failed to delete '${item.name}': ${_error.message}`)
+        }
+      },
+      () => {
+        // On No - do nothing (smart choice!)
+      }
+    )
+  }
+
+  /**
    * Delete item with special resume multi-step confirmation
    */
   const handleDeleteItem = async () => {
     if (contextItem && !contextItem.isApp) {
       closeContextMenu()
 
-      // Check if this is the resume file - special multi-step confirmation!
-      const isResume = contextItem.path && (contextItem.path.includes('resume.html') || contextItem.path.includes('Resume'))
-
-      if (isResume) {
-        // Multi-step "are you REALLY sure?" confirmation for resume
-        dialogManager.multiConfirm(
-          'Delete Resume?',
-          [
-            {
-              message: `Are you sure you want to delete '${contextItem.name}'?`,
-              icon: renderIcon(SYSTEM_ICONS.question, 32)
-            },
-            {
-              message: `Are you absolutely certain? Maybe give it another read first?`,
-              icon: '😅'
-            },
-            {
-              message: `Well, it's your desktop... but remember, you can always recover it from the Recycle Bin if you change your mind!`,
-              icon: '🤷'
-            }
-          ],
-          async () => {
-            // On final Yes - delete the item
-            try {
-              await deleteItem(contextItem.path)
-
-              // Force refresh desktop to show updated file list
-              setLocalPositions({...localPositions})
-
-              // Trigger immediate recycle bin icon update
-              const items = await getRecycleBinContents()
-              setRecycleBinHasItems(items.length > 0)
-            } catch (_error) {
-              dialogManager.error('Delete Error', `Failed to delete '${contextItem.name}': ${_error.message}`)
-            }
-          },
-          () => {
-            // On No - do nothing (smart choice!)
-          }
-        )
+      if (isResumeItem(contextItem)) {
+        showResumeDeleteConfirm(contextItem)
       } else {
         // Regular single confirmation for other files
         dialogManager.confirm(
@@ -85,14 +101,7 @@ export function useDesktopContextActions({
           async () => {
             // On Yes - delete the item
             try {
-              await deleteItem(contextItem.path)
-
-              // Force refresh desktop to show updated file list
-              setLocalPositions({...localPositions})
-
-              // Trigger immediate recycle bin icon update
-              const items = await getRecycleBinContents()
-              setRecycleBinHasItems(items.length > 0)
+              await deleteToBin(contextItem)
             } catch (_error) {
               dialogManager.error('Delete Error', `Failed to delete '${contextItem.name}': ${_error.message}`)
             }
@@ -101,6 +110,28 @@ export function useDesktopContextActions({
             // On No - do nothing
           }
         )
+      }
+    }
+  }
+
+  /**
+   * Move items dropped on the Recycle Bin icon into the bin.
+   * No confirmation (matches Win95 drag behavior) - except the resume,
+   * which keeps its multi-step confirmation.
+   */
+  const handleDropOnRecycleBin = async (items) => {
+    const deletable = items.filter(i => i && !i.isApp && i.path)
+
+    for (const item of deletable) {
+      if (isResumeItem(item)) {
+        showResumeDeleteConfirm(item)
+      } else {
+        try {
+          // Sequential on purpose: parallel deletes race the userData save round-trip
+          await deleteToBin(item)
+        } catch (_error) {
+          dialogManager.error('Delete Error', `Failed to delete '${item.name}': ${_error.message}`)
+        }
       }
     }
   }
@@ -173,13 +204,31 @@ export function useDesktopContextActions({
       return
     }
 
+    // Slashes would resolve as a nested path in renameItem's joinPath
+    if (trimmedName.includes('/') || trimmedName.includes('\\')) {
+      toast.error('A file name cannot contain / or \\')
+      setRenamingItemId(null)
+      setRenameValue('')
+      return
+    }
+
     try {
       const { renameItem } = useFileSystemStore.getState()
       await renameItem(item.path, trimmedName)
       toast.success(`Renamed to: ${trimmedName}`)
 
-      // Force refresh
-      setLocalPositions({...localPositions})
+      // Icon positions are keyed by `file-${name}`, so migrate the saved
+      // position to the new id or the icon jumps to an auto-grid slot.
+      // saveDesktopIconPositions replaces the whole map, so merge first.
+      const { getDesktopIconPositions, saveDesktopIconPositions } = useDesktopStore.getState()
+      const mergedPositions = { ...getDesktopIconPositions(), ...localPositions }
+      const position = mergedPositions[item.id] || item.position
+      delete mergedPositions[item.id]
+      mergedPositions[`file-${trimmedName}`] = position
+
+      // Also serves as the desktop force refresh
+      setLocalPositions(mergedPositions)
+      saveDesktopIconPositions(mergedPositions).catch(() => {})
     } catch (error) {
       toast.error(`Failed to rename: ${error.message}`)
     }
@@ -276,6 +325,7 @@ export function useDesktopContextActions({
 
   return {
     handleDeleteItem,
+    handleDropOnRecycleBin,
     handleOpenItem,
     handleItemProperties,
     handleRefreshDesktop,

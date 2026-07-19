@@ -14,6 +14,7 @@ export default function DesktopContextMenu({
   onClose,
   onOpenItem,
   onDeleteItem,
+  onStartRename,
   onItemProperties,
   onRefreshDesktop,
   onNewFolder,
@@ -51,7 +52,8 @@ export default function DesktopContextMenu({
       return [
         { label: 'Open', icon: ACTION_ICONS.open, onClick: onOpenItem },
         ...(contextItem.isApp ? [] : [
-          { label: 'Delete', icon: ACTION_ICONS.delete, onClick: onDeleteItem }
+          { label: 'Delete', icon: ACTION_ICONS.delete, onClick: onDeleteItem },
+          { label: 'Rename', onClick: () => onStartRename(contextItem.id, contextItem.name) }
         ]),
         { divider: true },
         { label: 'Properties', icon: ACTION_ICONS.properties, onClick: onItemProperties }
