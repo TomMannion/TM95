@@ -293,7 +293,9 @@ export default function VaporwaveBeam({ ufoWorldRef, iconPos, intensity = 0 }) {
         const positionAttr = particlesRef.current.geometry.attributes.position
         const arr = positionAttr.array
         const { velocities, angles, radii } = particles
-        const frames = delta * 60 // Velocities are tuned per 60fps frame
+        // Velocities are tuned per 60fps frame; delta is capped so a tab
+        // refocus mid-abduction doesn't teleport particles in one step
+        const frames = Math.min(delta, 1 / 30) * 60
 
         for (let i = 0; i < PARTICLE_COUNT; i++) {
           // Rise and spiral around the beam axis

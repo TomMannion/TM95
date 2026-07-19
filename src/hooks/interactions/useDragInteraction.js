@@ -23,7 +23,11 @@ const INTERACTION = {
  * Hook for managing drag interaction on instanced physics objects
  * @param {Function} getBodyForInstance - Maps an instanceId from a pointer
  *   event to its Rapier rigid-body api (or null/undefined if none)
- * @returns {Object} { handlePointerDown } - Event handler for initiating drag
+ * @returns {Object} { handlePointerDown, releaseIfDragging } -
+ *   handlePointerDown initiates a drag; releaseIfDragging(body) force-ends
+ *   the drag if that body is the one being dragged (callers MUST invoke it
+ *   before a body is disabled/destroyed - the pointer listeners hold a raw
+ *   Rapier handle, and calling into a freed handle is a WASM use-after-free)
  */
 export function useDragInteraction(getBodyForInstance) {
   const activeBodyRef = useRef(null)
@@ -85,6 +89,18 @@ export function useDragInteraction(getBodyForInstance) {
     activeBodyRef.current = null
   }, [handlePointerMove])
 
+  // Force-end the drag for a specific body without applying a throw.
+  // Called when a dragged monitor starts despawning, so no pointer event can
+  // touch its Rapier handle after the body is disabled and later destroyed.
+  const releaseIfDragging = useCallback((body) => {
+    if (activeBodyRef.current !== body) return
+
+    window.removeEventListener('pointermove', handlePointerMove)
+    window.removeEventListener('pointerup', handlePointerUp)
+    window.removeEventListener('pointercancel', handlePointerUp)
+    activeBodyRef.current = null
+  }, [handlePointerMove, handlePointerUp])
+
   // Handle pointer down (mouse or touch)
   const handlePointerDown = useCallback((event) => {
     const body = getBodyForInstance(event.instanceId)
@@ -119,5 +135,5 @@ export function useDragInteraction(getBodyForInstance) {
     }
   }, [handlePointerMove, handlePointerUp])
 
-  return { handlePointerDown }
+  return { handlePointerDown, releaseIfDragging }
 }

@@ -20,13 +20,19 @@ export function useUFOAbduction() {
     setUfoAbductionActive(false)
     setIconBeingBeamed(false)
     setIconReturning(true)
+  }
 
-    // Clear returning state after fade-in completes
-    setTimeout(() => {
+  // Clear returning state after the fade-in completes. Cleanup-aware so a
+  // re-triggered abduction can't have its abductedIconId wiped mid-sequence
+  // by a stale timer from the previous completion.
+  useEffect(() => {
+    if (!iconReturning) return
+    const timer = setTimeout(() => {
       setIconReturning(false)
       setAbductedIconId(null)
     }, 1000) // Match the fade-in duration
-  }
+    return () => clearTimeout(timer)
+  }, [iconReturning])
 
   // Delay icon beaming effect until UFO and beam are in position
   useEffect(() => {
@@ -42,13 +48,15 @@ export function useUFOAbduction() {
     }
   }, [ufoAbductionActive, abductedIconId])
 
-  // Safety timeout - reset UFO state if it gets stuck
+  // Safety timeout - reset UFO state if it gets stuck. Goes through the
+  // returning path so the icon fades back in instead of snapping visible.
   useEffect(() => {
     if (ufoAbductionActive) {
       const safetyTimeout = setTimeout(() => {
         console.warn('UFO abduction safety timeout triggered - resetting state')
         setUfoAbductionActive(false)
-        setAbductedIconId(null)
+        setIconBeingBeamed(false)
+        setIconReturning(true)
       }, 15000) // 15 seconds max
 
       return () => clearTimeout(safetyTimeout)
@@ -82,6 +90,9 @@ export function useUFOAbduction() {
       })
     }
 
+    // Cancel any in-progress return fade so its pending clear-timer (see the
+    // iconReturning effect) can't wipe abductedIconId mid-sequence
+    setIconReturning(false)
     setAbductedIconId(item.id)
     setUfoAbductionActive(true)
     return true

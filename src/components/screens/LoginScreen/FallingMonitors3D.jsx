@@ -30,6 +30,7 @@ import * as THREE from 'three'
 import { useDragInteraction } from '@/hooks'
 import { useMonitorSpawner } from '@/hooks'
 import { prepareInstancedCRTAssets } from './utils/crtMaterialUtils'
+import { createDissolveDepthMaterial } from './shaders/vaporwaveShader'
 import { SCREEN_GLOW_COLORS } from '@/styles/vaporwavePalette'
 import {
   MAX_MONITORS,
@@ -252,6 +253,13 @@ function MonitorField({ monitors }) {
     [scene, instanceAttributes, timeUniform, screenVideo]
   )
 
+  // Depth material for the shadow pass so dissolving monitors' shadows
+  // dissolve too instead of staying solid and popping out
+  const dissolveDepthMaterial = useMemo(
+    () => createDissolveDepthMaterial(THREE, timeUniform),
+    [timeUniform]
+  )
+
   // The cloned geometries/materials are owned here - dispose on unmount
   useEffect(() => {
     return () => {
@@ -259,8 +267,9 @@ function MonitorField({ monitors }) {
         geometry.dispose()
         material.dispose()
       })
+      dissolveDepthMaterial.dispose()
     }
-  }, [parts])
+  }, [parts, dissolveDepthMaterial])
 
   const register = useCallback((id, body) => {
     bodyMapRef.current.set(id, body)
@@ -277,7 +286,7 @@ function MonitorField({ monitors }) {
     return monitor ? bodyMapRef.current.get(monitor.id) : null
   }, [])
 
-  const { handlePointerDown } = useDragInteraction(getBodyForInstance)
+  const { handlePointerDown, releaseIfDragging } = useDragInteraction(getBodyForInstance)
 
   // Compose physics transforms into instance matrices and drive the
   // per-instance despawn glitch/dissolve and screen glow attributes
@@ -312,9 +321,15 @@ function MonitorField({ monitors }) {
         if (start === undefined) {
           start = time
           despawnStartRef.current.set(monitor.id, time)
-          // Freeze the body so the pile settles around the fading monitor
-          // instead of jolting when it is removed
-          if (body) body.setEnabled(false)
+          if (body) {
+            // End any in-flight drag of this monitor FIRST: the drag
+            // listeners hold the raw Rapier handle, and this body will be
+            // destroyed when the removal timer unmounts it
+            releaseIfDragging(body)
+            // Freeze the body so the pile settles around the fading monitor
+            // instead of jolting when it is removed
+            body.setEnabled(false)
+          }
         }
 
         const progress = Math.min((time - start) / DESPAWN_DURATION, 1)
@@ -373,6 +388,7 @@ function MonitorField({ monitors }) {
             meshRefs.current[index] = el
             if (el) {
               el.count = 0 // Nothing to draw until the frame loop runs
+              el.customDepthMaterial = dissolveDepthMaterial
               // Raycasting broad-phase: three lazily computes an InstancedMesh
               // bounding sphere ONCE from a snapshot of the instance matrices
               // and never refreshes it, so pointer events silently stop

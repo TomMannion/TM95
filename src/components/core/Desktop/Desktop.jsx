@@ -79,8 +79,9 @@ function Desktop() {
   // three.js chunk + model + shader compile
   useEffect(() => {
     const warmUp = () => {
-      import('../../effects/EasterEggs/UFOAbduction/UFOAbduction3D')
-      import('../../effects/EasterEggs/FabricShutdown')
+      // Failures are fine - the real lazy() load at trigger time retries
+      import('../../effects/EasterEggs/UFOAbduction/UFOAbduction3D').catch(() => {})
+      import('../../effects/EasterEggs/FabricShutdown').catch(() => {})
     }
     if ('requestIdleCallback' in window) {
       const id = window.requestIdleCallback(warmUp, { timeout: 10000 })

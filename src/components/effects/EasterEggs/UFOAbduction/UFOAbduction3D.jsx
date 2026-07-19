@@ -34,13 +34,15 @@ const ANIMATION_PHASES = {
   COMPLETE: 'complete'
 }
 
+// NOTE: useUFOAbduction's icon-beam delay (3300ms) is derived from
+// UFO_ENTER + UFO_POSITION + BEAM_ACTIVATE - keep them in sync
 const TIMING = {
   UFO_ENTER: 2400, // 2.2s eased flight + a beat to settle
-  UFO_POSITION: 500, // 0.5 seconds
+  UFO_POSITION: 200, // brief hover before the beam fires
   BEAM_ACTIVATE: 500, // 0.5 seconds
-  ICON_LIFT: 2000, // 2 seconds
-  UFO_EXIT: 2000, // 1.8s accelerating exit + a small buffer
-  ICON_RESPAWN: 1000 // 1 second
+  ICON_LIFT: 2000, // 2 seconds - matches the CSS dissolve duration
+  BEAM_RETRACT: 500, // beam damps back into the saucer
+  UFO_EXIT: 2000 // 1.8s accelerating exit + a small buffer
 }
 
 const CAMERA = {
@@ -198,7 +200,7 @@ export default function UFOAbduction3D({
         setPhase(ANIMATION_PHASES.UFO_POSITIONING)
 
         // Brief hover before beam activates
-        await wait(200)
+        await wait(TIMING.UFO_POSITION)
         if (cancelled) return
 
         // Phase 3: Activate vaporwave beam. Intensity is a target — the beam
@@ -212,12 +214,12 @@ export default function UFOAbduction3D({
         // Icon is being "beamed up" (fades out via Desktop.jsx vaporwave effect)
         // Hold beam for dramatic effect while icon fades
         setPhase(ANIMATION_PHASES.ICON_LIFTING)
-        await wait(2000)
+        await wait(TIMING.ICON_LIFT)
         if (cancelled) return
 
         // Fade out beam, giving it a moment to retract before unmounting
         setBeamIntensity(0)
-        await wait(500)
+        await wait(TIMING.BEAM_RETRACT)
         if (cancelled) return
         setBeamActive(false)
 

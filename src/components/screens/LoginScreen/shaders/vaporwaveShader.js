@@ -89,13 +89,15 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       vInstancePhase = float(gl_InstanceID) * 7.31;
       vScreenCell = aScreenCell;` : ''}
 
-      // Apply wavy distortion to vertex positions
+      // Apply wavy distortion to vertex positions. Time is wrapped so sin()
+      // precision doesn't degrade if the login screen sits open for hours.
       if (aGlitchIntensity > 0.0) {
+        float waveTime = mod(uTime, 300.0);
         // Multiple wave frequencies for very subtle glitchy distortion
-        float wave1 = sin(position.y * 12.0 + uTime * 6.0) * aGlitchIntensity * 0.03;
-        float wave2 = cos(position.x * 15.0 - uTime * 7.0) * aGlitchIntensity * 0.025;
-        float wave3 = sin((position.x + position.y) * 18.0 + uTime * 8.0) * aGlitchIntensity * 0.02;
-        float wave4 = cos(position.z * 20.0 + uTime * 9.0) * aGlitchIntensity * 0.015;
+        float wave1 = sin(position.y * 12.0 + waveTime * 6.0) * aGlitchIntensity * 0.03;
+        float wave2 = cos(position.x * 15.0 - waveTime * 7.0) * aGlitchIntensity * 0.025;
+        float wave3 = sin((position.x + position.y) * 18.0 + waveTime * 8.0) * aGlitchIntensity * 0.02;
+        float wave4 = cos(position.z * 20.0 + waveTime * 9.0) * aGlitchIntensity * 0.015;
 
         // Apply very subtle waves for glitchy edge distortion
         transformed.x += wave1 + wave3;
@@ -167,32 +169,36 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
       #include <color_fragment>
 
       if (vGlitchIntensity > 0.0) {
+        // Wrapped time: the hash multiplies time into large coordinates, and
+        // unbounded uTime degrades sin() precision on long sessions
+        float glitchTime = mod(uTime, 300.0);
+
         // Get world position
         vec3 worldPos = (vec4(vViewPosition, 1.0)).xyz;
 
         // Apply wavy distortion
-        vec3 distortedPos = applyWavyDistortion(worldPos, vGlitchIntensity, uTime);
+        vec3 distortedPos = applyWavyDistortion(worldPos, vGlitchIntensity, glitchTime);
 
         // Sample noise for base static (not used directly, but kept for reference)
-        float noise = texturedStatic(distortedPos, uTime);
+        float noise = texturedStatic(distortedPos, glitchTime);
 
         // Create RGB chromatic aberration by shifting each channel with textured static
         // Red channel - shift left/up
         vec3 redPos = worldPos;
         redPos.x -= vGlitchIntensity * 0.3;
         redPos.y += vGlitchIntensity * 0.2;
-        float redNoise = texturedStatic(redPos, uTime);
+        float redNoise = texturedStatic(redPos, glitchTime);
 
         // Green channel - minimal shift
         vec3 greenPos = worldPos;
         greenPos.x += vGlitchIntensity * 0.05;
-        float greenNoise = texturedStatic(greenPos, uTime);
+        float greenNoise = texturedStatic(greenPos, glitchTime);
 
         // Blue channel - shift right/down
         vec3 bluePos = worldPos;
         bluePos.x += vGlitchIntensity * 0.3;
         bluePos.y -= vGlitchIntensity * 0.2;
-        float blueNoise = texturedStatic(bluePos, uTime);
+        float blueNoise = texturedStatic(bluePos, glitchTime);
 
         // Mix original color with separated RGB channels for vaporwave effect
         vec3 glitchColor = vec3(
@@ -295,4 +301,61 @@ export function applyInstancedVaporwaveShader(material, { timeUniform, screenGlo
   // The screen and body variants generate different GLSL from the same
   // onBeforeCompile source, so they must not share a program cache entry
   material.customProgramCacheKey = () => (isScreen ? 'crt-vaporwave-screen' : 'crt-vaporwave-body')
+}
+
+/**
+ * Depth material for the shadow pass that mirrors the stochastic dissolve.
+ *
+ * Shadow maps render with a shared MeshDepthMaterial that bypasses
+ * onBeforeCompile on the surface materials - without this, a dissolving
+ * monitor keeps casting a fully solid shadow until it pops out of existence.
+ * Assign as customDepthMaterial on every monitor InstancedMesh.
+ *
+ * @param {Object} timeUniform - Shared {value} time uniform
+ * @returns {THREE.MeshDepthMaterial}
+ */
+export function createDissolveDepthMaterial(THREERef, timeUniform) {
+  const material = new THREERef.MeshDepthMaterial({
+    depthPacking: THREERef.RGBADepthPacking
+  })
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform
+
+    shader.vertexShader = `
+      attribute float aOpacity;
+      varying float vInstanceOpacity;
+      ${shader.vertexShader}
+    `.replace(
+      '#include <begin_vertex>',
+      `
+      #include <begin_vertex>
+      vInstanceOpacity = aOpacity;
+      `
+    )
+
+    shader.fragmentShader = `
+      uniform float uTime;
+      varying float vInstanceOpacity;
+      ${shader.fragmentShader}
+    `.replace(
+      'void main() {',
+      `
+      float dissolveHash(vec2 co) {
+        return fract(sin(dot(co.xy, vec2(12.9898, 78.233))) * 43758.5453);
+      }
+
+      void main() {
+        if (vInstanceOpacity < 1.0) {
+          float dissolve = dissolveHash(floor(gl_FragCoord.xy) + floor(uTime * 60.0) * vec2(31.0, 17.0));
+          if (dissolve > vInstanceOpacity) discard;
+        }
+      `
+    )
+
+    material.needsUpdate = true
+  }
+
+  material.customProgramCacheKey = () => 'crt-dissolve-depth'
+  return material
 }
