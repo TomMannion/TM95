@@ -194,7 +194,11 @@ const DraggableDesktopIcon = memo(({
   // Choose animation wrapper based on icon type
   const getAnimatedIcon = () => {
     const iconContent = (
-      <IconImage $isBeingAbducted={isBeingAbducted} $isReturning={isReturning}>
+      <IconImage
+        $isBeingAbducted={isBeingAbducted}
+        $isReturning={isReturning}
+        data-icon-image={item.id}
+      >
         {getIcon(item)}
       </IconImage>
     )

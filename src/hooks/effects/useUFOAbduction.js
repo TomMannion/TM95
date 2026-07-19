@@ -74,10 +74,15 @@ export function useUFOAbduction() {
       return false
     }
 
-    // Get icon position for UFO targeting
-    const iconElement = document.querySelector(`[data-dnd-draggable="true"][style*="${item.position.x}"]`)
-    if (iconElement) {
-      const rect = iconElement.getBoundingClientRect()
+    // Aim the beam at the icon IMAGE's center: the image element is tagged
+    // with data-icon-image={id}, so this can't hit the wrong icon (the old
+    // style-substring selector could) and doesn't include the text label
+    // below the image, which pulled the measured center down
+    const imageElement = document.querySelector(
+      `[data-icon-image="${CSS.escape(String(item.id))}"]`
+    )
+    if (imageElement) {
+      const rect = imageElement.getBoundingClientRect()
       setAbductionIconPosition({
         x: rect.left + rect.width / 2,
         y: rect.top + rect.height / 2
