@@ -56,8 +56,18 @@ export default defineConfig({
 
           // Three.js + 3D ecosystem - only reached via dynamic import()
           // (login screen + easter eggs), so this chunk loads on demand.
+          // three-stdlib and suspend-react are pinned here EXPLICITLY: both
+          // drei (this chunk) and @react-three/rapier depend on them, and if
+          // they're left unassigned Rollup can place them inside
+          // vendor-rapier - which makes vendor-three import from
+          // vendor-rapier, creating a chunk cycle that crashes with a
+          // "Cannot access 'X' before initialization" TDZ error whenever
+          // vendor-three happens to be evaluated first (e.g. the UFO easter
+          // egg loading before the login rain ever ran).
           if (
             id.includes('/three/') ||
+            id.includes('/three-stdlib/') ||
+            id.includes('/suspend-react/') ||
             id.includes('/@react-three/') ||
             id.includes('/react-reconciler/') ||
             id.includes('/its-fine/') ||
