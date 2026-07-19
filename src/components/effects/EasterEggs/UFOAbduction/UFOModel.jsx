@@ -109,7 +109,7 @@ export default function UFOModel({ position, initialPosition, phase, worldPosRef
         fromX: mesh.position.x,
         fromY: mesh.position.y,
         fromZ: mesh.position.z,
-        startTime: time,
+        progress: 0,
         duration: exiting ? FLIGHT_DURATION.EXIT : FLIGHT_DURATION.ENTER,
         exiting
       }
@@ -118,7 +118,14 @@ export default function UFOModel({ position, initialPosition, phase, worldPosRef
     let velocityX = 0
     const flight = flightRef.current
     if (flight) {
-      const t = Math.min((time - flight.startTime) / flight.duration, 1)
+      // Advance by rendered-frame delta (capped), NOT wall-clock elapsed
+      // time: the first-ever activation stalls the main thread on context
+      // creation / model parse / shader compilation, and a wall-clock
+      // flight would silently complete during the stall - the saucer just
+      // appeared at its destination. Frame-based progress turns any stall
+      // into brief slow-motion instead.
+      flight.progress = Math.min(flight.progress + Math.min(delta, 1 / 30) / flight.duration, 1)
+      const t = flight.progress
       const eased = flight.exiting ? easeInCubic(t) : easeOutCubic(t)
       const prevX = mesh.position.x
       mesh.position.x = flight.fromX + (position[0] - flight.fromX) * eased
