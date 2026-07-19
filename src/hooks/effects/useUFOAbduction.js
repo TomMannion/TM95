@@ -31,10 +31,11 @@ export function useUFOAbduction() {
   // Delay icon beaming effect until UFO and beam are in position
   useEffect(() => {
     if (ufoAbductionActive && abductedIconId) {
-      // Wait for UFO to arrive and beam to activate (UFO_ENTER 4s + hover 0.2s + beam fade-in 0.5s + slight delay)
+      // Wait for UFO to arrive and beam to activate
+      // (UFO_ENTER 2.4s + hover 0.2s + beam fade-in 0.5s + slight delay)
       const timer = setTimeout(() => {
         setIconBeingBeamed(true)
-      }, 4900)
+      }, 3300)
       return () => clearTimeout(timer)
     } else {
       setIconBeingBeamed(false)

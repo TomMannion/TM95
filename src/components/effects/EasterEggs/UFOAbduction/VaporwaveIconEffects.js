@@ -8,38 +8,40 @@
 import { css } from 'styled-components'
 
 /**
- * Vaporwave dissolve animation - icon fades out with chromatic aberration
+ * Vaporwave dissolve animation - the icon is visibly sucked up the tractor
+ * beam: it travels well toward the saucer with a slight wobble, shrinking
+ * and brightening as it goes, instead of dissolving in place
  */
 export const vaporwaveDissolveAnimation = css`
   @keyframes vaporwaveDissolve {
     0% {
-      transform: translate(0, 0) scale(1);
+      transform: translate(0, 0) scale(1) rotate(0deg);
       filter: blur(0px) hue-rotate(0deg) brightness(1);
       opacity: 1;
     }
     20% {
-      transform: translate(0, -2px) scale(1.05);
-      filter: blur(1px) hue-rotate(90deg) brightness(1.2);
+      transform: translate(2px, -14px) scale(0.97) rotate(3deg);
+      filter: blur(0.5px) hue-rotate(90deg) brightness(1.3);
       opacity: 1;
     }
     40% {
-      transform: translate(0, -4px) scale(1.08);
-      filter: blur(2px) hue-rotate(180deg) brightness(1.5);
-      opacity: 0.8;
+      transform: translate(-2px, -42px) scale(0.9) rotate(-5deg);
+      filter: blur(1px) hue-rotate(180deg) brightness(1.6);
+      opacity: 0.9;
     }
     60% {
-      transform: translate(0, -6px) scale(1.1);
-      filter: blur(4px) hue-rotate(270deg) brightness(2);
-      opacity: 0.6;
+      transform: translate(2px, -82px) scale(0.78) rotate(6deg);
+      filter: blur(2px) hue-rotate(270deg) brightness(2);
+      opacity: 0.7;
     }
     80% {
-      transform: translate(0, -8px) scale(1.15);
-      filter: blur(6px) hue-rotate(360deg) brightness(2.5);
-      opacity: 0.3;
+      transform: translate(-1px, -125px) scale(0.62) rotate(-6deg);
+      filter: blur(4px) hue-rotate(360deg) brightness(2.5);
+      opacity: 0.4;
     }
     100% {
-      transform: translate(0, -10px) scale(1.2);
-      filter: blur(8px) hue-rotate(0deg) brightness(3);
+      transform: translate(0, -170px) scale(0.45) rotate(4deg);
+      filter: blur(6px) hue-rotate(420deg) brightness(3);
       opacity: 0;
     }
   }
@@ -73,7 +75,7 @@ export const vaporwaveFadeInAnimation = css`
  * Apply to elements being abducted by UFO
  */
 export const vaporwaveDissolveEffect = css`
-  animation: vaporwaveDissolve 2s ease-in-out forwards;
+  animation: vaporwaveDissolve 2s ease-in forwards;
   filter: blur(0px);
 `
 

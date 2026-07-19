@@ -22,13 +22,23 @@ const ANIMATION_PHASES = {
   UFO_EXITING: 'ufo_exiting'
 }
 
-// Reusable Vector3 to avoid GC - created once outside component
-const targetVec = new THREE.Vector3()
+// Flight durations in seconds. The entrance eases out (fast approach that
+// settles); the exit eases in (slow lift-off that accelerates away).
+const FLIGHT_DURATION = {
+  ENTER: 2.2,
+  EXIT: 1.8
+}
 
-export default function UFOModel({ position, initialPosition, phase }) {
+const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3)
+const easeInCubic = (t) => t * t * t
+
+export default function UFOModel({ position, initialPosition, phase, worldPosRef }) {
   const meshRef = useRef()
   const modelRef = useRef() // Separate ref for the model itself (for spinning)
   const { scene } = useGLTF('/flying_saucer.glb')
+  const flightRef = useRef(null) // Active flight: {fromX/Y/Z, startTime, duration, exiting}
+  const prevTargetRef = useRef(null)
+  const bankRef = useRef(0)
 
   // Start at the explicit initial position; useFrame damps toward `position`
   // from there. Idempotent, so a StrictMode double-run is harmless.
@@ -76,6 +86,7 @@ export default function UFOModel({ position, initialPosition, phase }) {
     if (!meshRef.current) return
 
     const time = state.clock.getElapsedTime()
+    const mesh = meshRef.current
 
     // Spin the model on Y-axis (UFO spinning as it flies)
     // No lookAt - keeps UFO perfectly flat at all screen positions
@@ -84,59 +95,53 @@ export default function UFOModel({ position, initialPosition, phase }) {
       modelRef.current.rotation.y += 1.2 * delta
     }
 
-    // Set target position (reuse vector to avoid GC)
-    targetVec.set(position[0], position[1], position[2])
-
-    // Calculate distance to target for adaptive damping
-    const distance = meshRef.current.position.distanceTo(targetVec)
-
-    // Adaptive damping ONLY for exit (when moving to large negative X)
-    // Entrance and positioning use constant smooth damping
-    const isExiting = targetVec.x < -20 // Exiting off-screen to the left
-    const adaptiveDamping = (isExiting && distance > 5) ? 2.5 : 1
-
-    // Cap delta to prevent stuttering on lag spikes
-    const cappedDelta = Math.min(delta, 1 / 30) // Cap at 30fps equivalent
-
-    // Use THREE.MathUtils.damp for frame-rate independent smooth movement
-    meshRef.current.position.x = THREE.MathUtils.damp(
-      meshRef.current.position.x,
-      targetVec.x,
-      adaptiveDamping,
-      cappedDelta
-    )
-
-    meshRef.current.position.y = THREE.MathUtils.damp(
-      meshRef.current.position.y,
-      targetVec.y,
-      adaptiveDamping,
-      cappedDelta
-    )
-
-    meshRef.current.position.z = THREE.MathUtils.damp(
-      meshRef.current.position.z,
-      targetVec.z,
-      adaptiveDamping,
-      cappedDelta
-    )
-
-    // Epsilon snapping - when very close, snap to exact position
-    const EPSILON = 0.01
-    if (Math.abs(meshRef.current.position.x - targetVec.x) < EPSILON) {
-      meshRef.current.position.x = targetVec.x
-    }
-    if (Math.abs(meshRef.current.position.y - targetVec.y) < EPSILON) {
-      meshRef.current.position.y = targetVec.y
-    }
-    if (Math.abs(meshRef.current.position.z - targetVec.z) < EPSILON) {
-      meshRef.current.position.z = targetVec.z
+    // A changed target starts a new timed flight from the current position
+    const prevTarget = prevTargetRef.current
+    if (
+      !prevTarget ||
+      prevTarget[0] !== position[0] ||
+      prevTarget[1] !== position[1] ||
+      prevTarget[2] !== position[2]
+    ) {
+      prevTargetRef.current = [position[0], position[1], position[2]]
+      const exiting = phase === ANIMATION_PHASES.UFO_EXITING
+      flightRef.current = {
+        fromX: mesh.position.x,
+        fromY: mesh.position.y,
+        fromZ: mesh.position.z,
+        startTime: time,
+        duration: exiting ? FLIGHT_DURATION.EXIT : FLIGHT_DURATION.ENTER,
+        exiting
+      }
     }
 
-    // Only apply hovering when positioned (not during flight)
-    const distanceToTarget = meshRef.current.position.distanceTo(targetVec)
-    if (distanceToTarget < 0.1 && phase === ANIMATION_PHASES.UFO_POSITIONING) {
-      const hoverAmount = Math.sin(time * 3) * 0.03
-      meshRef.current.position.y += hoverAmount
+    let velocityX = 0
+    const flight = flightRef.current
+    if (flight) {
+      const t = Math.min((time - flight.startTime) / flight.duration, 1)
+      const eased = flight.exiting ? easeInCubic(t) : easeOutCubic(t)
+      const prevX = mesh.position.x
+      mesh.position.x = flight.fromX + (position[0] - flight.fromX) * eased
+      mesh.position.y = flight.fromY + (position[1] - flight.fromY) * eased
+      mesh.position.z = flight.fromZ + (position[2] - flight.fromZ) * eased
+      velocityX = delta > 0 ? (mesh.position.x - prevX) / delta : 0
+      if (t >= 1) flightRef.current = null
+    } else {
+      // Parked above the icon: hold the target with a gentle hover bob,
+      // through every beam phase (absolute, so no drift accumulates)
+      mesh.position.x = position[0]
+      mesh.position.z = position[2]
+      mesh.position.y = position[1] + Math.sin(time * 3) * 0.08
+    }
+
+    // Bank into the direction of travel, easing back to level when parked
+    const targetBank = THREE.MathUtils.clamp(-velocityX * 0.012, -0.25, 0.25)
+    bankRef.current = THREE.MathUtils.damp(bankRef.current, targetBank, 4, delta)
+    mesh.rotation.z = bankRef.current
+
+    // Publish the actual (not target) position so the beam can attach to it
+    if (worldPosRef) {
+      worldPosRef.current.copy(mesh.position)
     }
 
     // Pulse emissive intensity based on phase

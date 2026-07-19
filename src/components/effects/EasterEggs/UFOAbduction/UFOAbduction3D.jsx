@@ -13,7 +13,7 @@
  */
 
 import { Canvas } from '@react-three/fiber'
-import { useState, useEffect, useRef, useCallback, Suspense } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react'
 import styled from 'styled-components'
 import * as THREE from 'three'
 import UFOModel from './UFOModel'
@@ -35,11 +35,11 @@ const ANIMATION_PHASES = {
 }
 
 const TIMING = {
-  UFO_ENTER: 4000, // 4 seconds - faster entrance with adaptive damping
+  UFO_ENTER: 2400, // 2.2s eased flight + a beat to settle
   UFO_POSITION: 500, // 0.5 seconds
   BEAM_ACTIVATE: 500, // 0.5 seconds
   ICON_LIFT: 2000, // 2 seconds
-  UFO_EXIT: 4000, // 4 seconds - faster exit to match entrance
+  UFO_EXIT: 2000, // 1.8s accelerating exit + a small buffer
   ICON_RESPAWN: 1000 // 1 second
 }
 
@@ -72,6 +72,8 @@ function UFOScene({
   phase,
   ufoPosition,
   ufoStartPosition,
+  ufoWorldPosRef,
+  iconWorldPos,
   beamActive,
   beamIntensity
 }) {
@@ -85,12 +87,14 @@ function UFOScene({
           position={ufoPosition}
           initialPosition={ufoStartPosition}
           phase={phase}
+          worldPosRef={ufoWorldPosRef}
         />
       )}
 
       {beamActive && (
         <VaporwaveBeam
-          ufoPosition={ufoPosition}
+          ufoWorldRef={ufoWorldPosRef}
+          iconPos={iconWorldPos}
           intensity={beamIntensity}
         />
       )}
@@ -113,6 +117,9 @@ export default function UFOAbduction3D({
   const [beamActive, setBeamActive] = useState(false)
   const [beamIntensity, setBeamIntensity] = useState(0)
   const timerRef = useRef(null)
+  // The saucer's live position, written by UFOModel every frame and read by
+  // the beam so it stays attached during flight
+  const ufoWorldPosRef = useRef(new THREE.Vector3())
 
   // Convert screen coordinates to 3D world coordinates for orthographic camera
   const screenTo3D = useCallback((screenX, screenY, targetZ = 0) => {
@@ -133,6 +140,12 @@ export default function UFOAbduction3D({
 
     return [worldX, worldY, targetZ]
   }, [])
+
+  // The icon's world position - where the beam terminates and glows
+  const iconWorldPos = useMemo(
+    () => screenTo3D(iconPosition.x, iconPosition.y),
+    [iconPosition, screenTo3D]
+  )
 
   // Main animation sequence
   useEffect(() => {
@@ -259,6 +272,8 @@ export default function UFOAbduction3D({
           phase={phase}
           ufoPosition={ufoPosition}
           ufoStartPosition={ufoStartPosition}
+          ufoWorldPosRef={ufoWorldPosRef}
+          iconWorldPos={iconWorldPos}
           beamActive={beamActive}
           beamIntensity={beamIntensity}
         />

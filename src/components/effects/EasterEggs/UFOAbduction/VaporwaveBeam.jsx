@@ -2,16 +2,23 @@
  * Vaporwave Tractor Beam
  *
  * Creates a volumetric light cone with RGB chromatic aberration
- * matching the vaporwave aesthetic from FallingMonitors3D
+ * matching the vaporwave aesthetic from FallingMonitors3D.
+ * The cone hangs from the saucer's live position and terminates just past
+ * the abducted icon, with a pulsing impact glow where it lands.
  */
 
 import { useRef, useMemo, useEffect } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 
-export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
+const BEAM_HEIGHT = 8 // Unscaled cone geometry height
+const BEAM_OVERSHOOT = 1.5 // How far past the icon the beam reaches
+const PARTICLE_COUNT = 200
+
+export default function VaporwaveBeam({ ufoWorldRef, iconPos, intensity = 0 }) {
   const beamRef = useRef()
   const particlesRef = useRef()
+  const glowRef = useRef()
   const beamScaleRef = useRef(0) // Track beam extension (0 = retracted, 1 = fully extended)
   const intensityRef = useRef(0) // Damped toward the `intensity` target each frame
 
@@ -21,7 +28,7 @@ export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
     return new THREE.CylinderGeometry(
       1.2,  // radiusTop - narrower at UFO
       1.8,  // radiusBottom - slightly wider at bottom for subtle flare
-      8,    // height
+      BEAM_HEIGHT,
       32,   // radialSegments
       1,    // heightSegments
       true  // openEnded
@@ -113,8 +120,9 @@ export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
             fbm(vUv * 3.0 + vec2(uTime * 0.2, -uTime * 0.3))
           );
 
-          // Flowing noise pattern
-          float pattern = fbm(vUv * 4.0 + turbulence * 0.5 - vec2(0.0, uTime * 0.4));
+          // Flowing noise pattern - drifts around the beam axis (swirl) while
+          // streaming downward
+          float pattern = fbm(vUv * 4.0 + turbulence * 0.5 + vec2(uTime * 0.6, -uTime * 0.4));
 
           // Subtle chromatic aberration for sci-fi feel
           float r = verticalGradient * (core + pattern * 0.15);
@@ -159,35 +167,32 @@ export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
     // uIntensity uniform in useFrame, never by recreating the material
   }, [])
 
-  // Create particle system for beam
-  const particlesGeometry = useMemo(() => {
+  // Particle system: each particle spirals up the cone on its own helix
+  const particles = useMemo(() => {
     const geometry = new THREE.BufferGeometry()
-    const positions = []
-    const velocities = []
-    const count = 200 // More particles for smoother effect
+    const positions = new Float32Array(PARTICLE_COUNT * 3)
+    const velocities = new Float32Array(PARTICLE_COUNT)
+    const angles = new Float32Array(PARTICLE_COUNT)
+    const radii = new Float32Array(PARTICLE_COUNT)
 
-    for (let i = 0; i < count; i++) {
-      // Random position within cylinder with slight flare (matching beam shape)
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      // Random position within the cone (radius grows toward the bottom)
       const angle = Math.random() * Math.PI * 2
-      const radiusTop = 1.2
-      const radiusBottom = 1.8
-      const height = 8
       const t = Math.random()
-      const radius = radiusTop + (radiusBottom - radiusTop) * t
+      const radius = (1.2 + 0.6 * t) * (0.6 + Math.random() * 0.4)
 
-      positions.push(
-        Math.cos(angle) * radius * (0.6 + Math.random() * 0.4), // Vary radial distance
-        t * height - height / 2, // Center around 0
-        Math.sin(angle) * radius * (0.6 + Math.random() * 0.4)
-      )
+      angles[i] = angle
+      radii[i] = radius
+      positions[i * 3] = Math.cos(angle) * radius
+      positions[i * 3 + 1] = t * BEAM_HEIGHT - BEAM_HEIGHT / 2 // Center around 0
+      positions[i * 3 + 2] = Math.sin(angle) * radius
 
-      // Store random velocity for each particle
-      velocities.push(0.01 + Math.random() * 0.02)
+      // Rise speed per 60fps frame; also drives the helix rate
+      velocities[i] = 0.01 + Math.random() * 0.02
     }
 
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-    geometry.setAttribute('velocity', new THREE.Float32BufferAttribute(velocities, 1))
-    return geometry
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    return { geometry, velocities, angles, radii }
   }, [])
 
   const particlesMaterial = useMemo(() => {
@@ -201,96 +206,144 @@ export default function VaporwaveBeam({ ufoPosition, intensity = 1 }) {
     })
   }, [])
 
+  // Impact glow: a soft pulsing splash of beam light at the icon
+  const glowGeometry = useMemo(() => new THREE.CircleGeometry(1.4, 32), [])
+  const glowMaterial = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+
+      uniforms: {
+        uTime: { value: 0 },
+        uIntensity: { value: 0 }
+      },
+
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uIntensity;
+        varying vec2 vUv;
+
+        void main() {
+          float dist = length(vUv - 0.5) * 2.0;
+          float pulse = 0.8 + 0.2 * sin(uTime * 5.0);
+          float alpha = pow(max(1.0 - dist, 0.0), 2.0) * uIntensity * pulse * 0.6;
+          // Cyan core drifting to purple at the rim
+          vec3 color = mix(vec3(0.0, 0.87, 1.0), vec3(0.73, 0.4, 1.0), dist * 0.6);
+          gl_FragColor = vec4(color, alpha);
+        }
+      `
+    })
+  }, [])
+
   // Cleanup: Dispose of Three.js objects to prevent memory leaks
   useEffect(() => {
     return () => {
-      // Dispose beam geometry and material
       if (beamGeometry) beamGeometry.dispose()
       if (beamMaterial) beamMaterial.dispose()
-
-      // Dispose particles geometry and material
-      if (particlesGeometry) particlesGeometry.dispose()
+      if (particles) particles.geometry.dispose()
       if (particlesMaterial) particlesMaterial.dispose()
+      if (glowGeometry) glowGeometry.dispose()
+      if (glowMaterial) glowMaterial.dispose()
     }
-  }, [beamGeometry, beamMaterial, particlesGeometry, particlesMaterial])
+  }, [beamGeometry, beamMaterial, particles, particlesMaterial, glowGeometry, glowMaterial])
 
   // Animation
   useFrame((state, delta) => {
+    const time = state.clock.getElapsedTime()
+
     // Smoothly approach the intensity target (0 or 1) so fades are continuous
     // rather than stepped
     intensityRef.current = THREE.MathUtils.damp(intensityRef.current, intensity, 5, delta)
 
+    // Follow the saucer's actual (damped/eased) position, not its target,
+    // so the beam never detaches during flight
+    const ufoPos = ufoWorldRef.current
+
+    // Extend the cone from the saucer to just past the icon
+    const beamLength = Math.max(ufoPos.y - iconPos[1] + BEAM_OVERSHOOT, 0.5)
+    const targetScale = intensity > 0 ? beamLength / BEAM_HEIGHT : 0
+    beamScaleRef.current = THREE.MathUtils.damp(beamScaleRef.current, targetScale, 5, delta)
+
     if (beamRef.current) {
-      // Update shader uniforms
-      beamRef.current.material.uniforms.uTime.value = state.clock.getElapsedTime()
+      beamRef.current.material.uniforms.uTime.value = time
       beamRef.current.material.uniforms.uIntensity.value = intensityRef.current
 
-      // Position beam at UFO location
-      beamRef.current.position.set(ufoPosition[0], ufoPosition[1], ufoPosition[2])
-
-      // Animate beam extension/retraction based on intensity
-      const targetScale = intensity > 0 ? 1 : 0
-      beamScaleRef.current = THREE.MathUtils.damp(
-        beamScaleRef.current,
-        targetScale,
-        5, // Damping factor for smooth animation
-        delta
-      )
-
-      // Apply scale - Y axis for vertical extension, keep X/Z at 1
+      // Keep the top (narrow point) of the cone at the UFO: the cone's origin
+      // is its geometric center, so offset down by half the scaled height
       beamRef.current.scale.y = beamScaleRef.current
-
-      // Keep the top (narrow point) of the cone at the UFO
-      // Cone's center is at its geometric center, so offset down by half height
-      const beamHeight = 8 // Full height of cone geometry
-      beamRef.current.position.y = ufoPosition[1] - (beamHeight / 2) * beamScaleRef.current
+      beamRef.current.position.set(
+        ufoPos.x,
+        ufoPos.y - (BEAM_HEIGHT / 2) * beamScaleRef.current,
+        ufoPos.z
+      )
     }
 
     if (particlesRef.current) {
       // Only animate particles if beam is extended
       if (beamScaleRef.current > 0.1) {
-        const positions = particlesRef.current.geometry.attributes.position.array
-        const velocities = particlesRef.current.geometry.attributes.velocity.array
+        const positionAttr = particlesRef.current.geometry.attributes.position
+        const arr = positionAttr.array
+        const { velocities, angles, radii } = particles
+        const frames = delta * 60 // Velocities are tuned per 60fps frame
 
-        for (let i = 0; i < positions.length; i += 3) {
-          const velocity = velocities[i / 3]
-          positions[i + 1] += velocity * beamScaleRef.current // Scale velocity with beam
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+          // Rise and spiral around the beam axis
+          arr[i * 3 + 1] += velocities[i] * beamScaleRef.current * frames
+          angles[i] += velocities[i] * 2.5 * frames
+          arr[i * 3] = Math.cos(angles[i]) * radii[i]
+          arr[i * 3 + 2] = Math.sin(angles[i]) * radii[i]
 
-          // Reset particles that reach the top
-          if (positions[i + 1] > 4) {
-            positions[i + 1] = -4
-            // Randomize horizontal position on reset for variety (cylindrical shape)
-            const angle = Math.random() * Math.PI * 2
+          // Recycle particles that reach the top
+          if (arr[i * 3 + 1] > BEAM_HEIGHT / 2) {
+            arr[i * 3 + 1] = -BEAM_HEIGHT / 2
             const t = Math.random()
-            const radiusTop = 1.2
-            const radiusBottom = 1.8
-            const radius = radiusTop + (radiusBottom - radiusTop) * t
-            positions[i] = Math.cos(angle) * radius * (0.6 + Math.random() * 0.4)
-            positions[i + 2] = Math.sin(angle) * radius * (0.6 + Math.random() * 0.4)
+            angles[i] = Math.random() * Math.PI * 2
+            radii[i] = (1.2 + 0.6 * t) * (0.6 + Math.random() * 0.4)
           }
         }
 
-        particlesRef.current.geometry.attributes.position.needsUpdate = true
+        positionAttr.needsUpdate = true
       }
 
-      // Match beam position
-      const beamHeight = 8 // Full height of cone geometry
+      // Match beam position and extension
       particlesRef.current.position.set(
-        ufoPosition[0],
-        ufoPosition[1] - (beamHeight / 2) * beamScaleRef.current,
-        ufoPosition[2]
+        ufoPos.x,
+        ufoPos.y - (BEAM_HEIGHT / 2) * beamScaleRef.current,
+        ufoPos.z
       )
       particlesRef.current.scale.y = beamScaleRef.current
+    }
+
+    if (glowRef.current) {
+      glowRef.current.material.uniforms.uTime.value = time
+      glowRef.current.material.uniforms.uIntensity.value = intensityRef.current
     }
   })
 
   return (
     <group>
       {/* Main beam cone */}
-      <mesh ref={beamRef} geometry={beamGeometry} material={beamMaterial} rotation={[0, 0, 0]} />
+      <mesh ref={beamRef} geometry={beamGeometry} material={beamMaterial} />
 
       {/* Particle system */}
-      <points ref={particlesRef} geometry={particlesGeometry} material={particlesMaterial} />
+      <points ref={particlesRef} geometry={particles.geometry} material={particlesMaterial} />
+
+      {/* Impact glow at the icon */}
+      <mesh
+        ref={glowRef}
+        geometry={glowGeometry}
+        material={glowMaterial}
+        position={[iconPos[0], iconPos[1], 0]}
+      />
     </group>
   )
 }
